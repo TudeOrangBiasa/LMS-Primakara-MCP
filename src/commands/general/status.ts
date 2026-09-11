@@ -1,24 +1,15 @@
 import type { Command, CommandContext } from '../../types/index.js';
-import { getUser } from '../../services/userStore.js';
 import { getCachedLMSData } from '../../services/lmsService.js';
+import { config } from '../../config/index.js';
 
 export const statusCommand: Command = {
   name: 'status',
-  aliases: ['stat', 'infoakun'],
-  description: 'Melihat status akun dan sinkronisasi LMS Anda.',
+  aliases: ['stat', 'infobot'],
+  description: 'Melihat status bot dan data cache LMS.',
   usage: '.status',
   category: 'General',
   execute: async (ctx: CommandContext) => {
-    const user = await getUser(ctx.sender);
-    if (!user || !user.isLoggedIn) {
-      await ctx.reply(
-        'Status: *Belum Login*\nNomor Anda belum terhubung ke akun LMS Primakara.\n\nKirim *.login <email> <password>* via chat pribadi untuk menghubungkan akun.'
-      );
-      return;
-    }
-
-    const data = await getCachedLMSData(ctx.sender);
-    const maskedUsername = user.username.replace(/(?<=.{3}).(?=.*@)/g, '*');
+    const data = await getCachedLMSData();
     const jumlahKelas = data?.kelas?.length ?? 0;
     const pendingCount = Array.isArray(data?.pendingAssignments)
       ? data.pendingAssignments.length
@@ -31,16 +22,16 @@ export const statusCommand: Command = {
     }
 
     const lines = [
-      '*STATUS AKUN LMS PRIMAKARA*',
+      '*STATUS BOT AKADEMIK LMS*',
       '--------------------------------',
-      `Akun Terhubung : ${maskedUsername}`,
-      `Status Sesi    : Aktif`,
+      `Mode Sistem    : Shared (Akun Utama)`,
       `Kelas Aktif    : ${jumlahKelas} kelas`,
       `Tugas Pending  : ${pendingCount} tugas`,
+      `Auto Update    : Setiap ${config.autoUpdateHours} jam`,
       `Terakhir Sync  : ${syncTime}`,
       '--------------------------------',
-      'Gunakan *.tugas* untuk melihat daftar tugas.',
-      'Gunakan *.logout* untuk memutuskan akun.',
+      'Gunakan .tugas untuk melihat tugas pending.',
+      'Gunakan .jadwal untuk melihat jadwal kuliah.',
     ];
 
     await ctx.reply(lines.join('\n'));

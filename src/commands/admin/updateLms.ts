@@ -10,19 +10,10 @@ export const updateLmsCommand: Command = {
   usage: '.updatelms',
   category: 'General',
   execute: async (ctx: CommandContext) => {
-    const isUser = !!ctx.user?.isLoggedIn;
-    const isBotAdmin = isAdmin(ctx.sender);
-
-    if (!isBotAdmin && !isUser) {
-      await ctx.reply('Perintah ini hanya dapat dijalankan oleh user terdaftar atau admin bot.');
-      return;
-    }
-
-    const targetJid = isUser ? ctx.sender : undefined;
     await ctx.reply('Memulai sinkronisasi data LMS, mohon tunggu sebentar...');
 
     const start = Date.now();
-    const result = await refreshLMSData(targetJid);
+    const result = await refreshLMSData();
     const duration = ((Date.now() - start) / 1000).toFixed(1);
 
     if (!result.success || !result.data) {
@@ -39,7 +30,6 @@ export const updateLmsCommand: Command = {
     const lines = [
       '*SINKRONISASI LMS SELESAI*',
       '--------------------------------',
-      `- Akun: ${ctx.user?.username ? ctx.user.username.replace(/(?<=.{3}).(?=.*@)/g, '*') : 'Default'}`,
       `- Status: Sukses`,
       `- Durasi: ${duration} detik`,
       `- Total Kelas: ${totalKelas}`,

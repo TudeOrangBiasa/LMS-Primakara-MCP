@@ -12,7 +12,7 @@ import { logger } from './utils/logger.js';
 import { initializeCommands } from './commands/index.js';
 import { handleIncomingMessage } from './handlers/messageHandler.js';
 import { startScheduler, stopScheduler } from './services/scheduler.js';
-import { startWebAuthServer } from './services/webAuthService.js';
+// import { startWebAuthServer } from './services/webAuthService.js';
 
 let isReconnecting = false;
 
@@ -21,7 +21,7 @@ const baileysLogger = pino({ level: 'silent' });
 
 async function startBot(): Promise<void> {
   initializeCommands();
-  startWebAuthServer();
+  // Web auth server dinonaktifkan (mode shared single-account)
 
   const { state, saveCreds } = await useMultiFileAuthState(config.sessionDir);
   const { version, isLatest } = await fetchLatestBaileysVersion();
