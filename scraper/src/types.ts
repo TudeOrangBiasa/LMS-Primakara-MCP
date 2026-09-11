@@ -24,17 +24,29 @@ export interface CalendarData {
   events: CalendarEvent[];
 }
 
+export interface UserProfile {
+  nama: string;
+  nim: string;
+  email?: string;
+}
+
 export interface LMSData {
   scrapedAt: string;
+  profile?: UserProfile;
   kelas: KelasInfo[];
   pendingAssignments: AssignmentInfo[] | string;
   calendar: CalendarData;
 }
 
 export interface ScraperOptions {
+  username?: string;
+  password?: string;
+  sessionFile?: string;
+  cacheFile?: string;
   headless?: boolean;
   useSessionCache?: boolean;
   saveDataCache?: boolean;
   storageDir?: string;
   retryCount?: number;
 }
+

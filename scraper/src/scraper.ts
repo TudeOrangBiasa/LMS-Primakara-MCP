@@ -9,6 +9,7 @@ import type {
   AssignmentInfo,
   CalendarEvent,
   CalendarData,
+  UserProfile,
   LMSData,
   ScraperOptions,
 } from "./types.js";
@@ -88,8 +89,12 @@ async function loadCookies(page: Page, filePath: string): Promise<boolean> {
  * Login ke LMS via SSO Primakara.
  * Flow: LMS /login/index.php -> redirect ke SSO -> isi form -> redirect balik ke LMS.
  */
-async function loginViaSSO(page: Page): Promise<void> {
-  console.log("[LOGIN] Navigasi ke login LMS...");
+async function loginViaSSO(
+  page: Page,
+  username: string = LMS_USERNAME,
+  password: string = LMS_PASSWORD
+): Promise<void> {
+  console.log(`[LOGIN] Navigasi ke login LMS untuk user ${username ? username.replace(/(?<=.{3}).(?=.*@)/g, '*') : 'default'}...`);
   await page.goto(`${LMS_URL}/login/index.php`, {
     waitUntil: "networkidle2",
     timeout: 30000,
@@ -129,8 +134,8 @@ async function loginViaSSO(page: Page): Promise<void> {
 
   if (currentUrl.includes("sso.primakara.ac.id")) {
     await page.waitForSelector("#email", { timeout: 10000 });
-    await page.type("#email", LMS_USERNAME);
-    await page.type("#password", LMS_PASSWORD);
+    await page.type("#email", username);
+    await page.type("#password", password);
     await page.click('button[type="submit"]');
 
     await page.waitForNavigation({ waitUntil: "networkidle2", timeout: 30000 }).catch(() => {});
@@ -138,7 +143,7 @@ async function loginViaSSO(page: Page): Promise<void> {
 
     currentUrl = page.url();
     if (currentUrl.includes("sso.primakara.ac.id/login")) {
-      throw new Error("SSO Login gagal. Cek kredensial di .env.");
+      throw new Error("SSO Login gagal. Kredensial (email / password) salah.");
     }
 
     let retries = 0;
@@ -375,6 +380,78 @@ export async function scrapeCalendar(page: Page): Promise<CalendarData> {
 }
 
 /**
+ * Scrape data profil pengguna (Nama Lengkap dan NIM) dari LMS.
+ */
+export async function scrapeProfile(page: Page, fallbackNim?: string): Promise<UserProfile> {
+  console.log("[PROFIL] Mengambil data profil pengguna...");
+
+  const profile = await page.evaluate((defaultNim) => {
+    const userTextEl = document.querySelector(
+      '.usertext, .userbutton .usertext, .user-name, [data-region="usermenu"] .usertext'
+    );
+    let fullName = userTextEl?.textContent?.trim() || "";
+
+    if (!fullName) {
+      const avatarEl = document.querySelector('.userbutton .avatars, img.userpicture');
+      fullName = avatarEl?.getAttribute('alt') || "";
+    }
+
+    let nim = defaultNim || "";
+    const nimMatch = fullName.match(/\b(2\d{9})\b/);
+    if (nimMatch) {
+      nim = nimMatch[1];
+      fullName = fullName
+        .replace(nimMatch[1], "")
+        .replace(/^[\s\-–—:]+|[\s\-–—:]+$/g, "")
+        .trim();
+    }
+
+    return {
+      nama: fullName || "Mahasiswa Primakara",
+      nim: nim || defaultNim || "-",
+    };
+  }, fallbackNim || "");
+
+  console.log(`[PROFIL] Terdeteksi: ${profile.nama} (${profile.nim})`);
+  return profile;
+}
+
+/**
+ * Validasi login user ke LMS via SSO Primakara (cepat tanpa scraping konten).
+ */
+
+export async function validateCredentials(
+  username: string,
+  password: string,
+  sessionFile?: string
+): Promise<boolean> {
+  const browser = await puppeteer.launch({
+    headless: true,
+    args: ["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage"],
+  });
+
+  try {
+    const page = await browser.newPage();
+    await page.setViewport({ width: 1280, height: 900 });
+    await page.setUserAgent(
+      "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+    );
+
+    await loginViaSSO(page, username, password);
+
+    if (sessionFile) {
+      await saveCookies(page, sessionFile);
+    }
+    return true;
+  } catch (err) {
+    console.error("[VALIDATE] Login gagal:", err instanceof Error ? err.message : err);
+    return false;
+  } finally {
+    await browser.close().catch(() => {});
+  }
+}
+
+/**
  * Main scraper function yang dapat di-import dan dipanggil oleh module lain.
  */
 export async function scrapeLMS(options: ScraperOptions = {}): Promise<LMSData> {
@@ -386,12 +463,15 @@ export async function scrapeLMS(options: ScraperOptions = {}): Promise<LMSData> 
     retryCount = 1,
   } = options;
 
-  if (!LMS_USERNAME || !LMS_PASSWORD) {
-    throw new Error("LMS_USERNAME dan LMS_PASSWORD belum diatur di .env");
+  const username = options.username || LMS_USERNAME;
+  const password = options.password || LMS_PASSWORD;
+
+  if (!username || !password) {
+    throw new Error("Kredensial username dan password LMS belum diberikan.");
   }
 
-  const sessionFile = path.resolve(storageDir, "session.json");
-  const cacheFile = path.resolve(storageDir, "lms-latest.json");
+  const sessionFile = options.sessionFile || path.resolve(storageDir, "session.json");
+  const cacheFile = options.cacheFile || path.resolve(storageDir, "lms-latest.json");
 
   let browser: Browser | null = null;
 
@@ -427,7 +507,7 @@ export async function scrapeLMS(options: ScraperOptions = {}): Promise<LMSData> 
 
     // Jika belum login, jalankan flow login SSO
     if (!loggedIn) {
-      await loginViaSSO(page);
+      await loginViaSSO(page, username, password);
       if (useSessionCache) {
         await saveCookies(page, sessionFile);
         console.log("[SESSION] Session cookies berhasil disimpan.");
@@ -435,7 +515,8 @@ export async function scrapeLMS(options: ScraperOptions = {}): Promise<LMSData> 
     }
 
     // Ekstraksi data
-    const [kelas, pendingAssignments, calendar] = await Promise.all([
+    const [profile, kelas, pendingAssignments, calendar] = await Promise.all([
+      scrapeProfile(page, username),
       scrapeKelas(page),
       scrapePendingAssignments(page),
       scrapeCalendar(page),
@@ -443,6 +524,7 @@ export async function scrapeLMS(options: ScraperOptions = {}): Promise<LMSData> 
 
     const result: LMSData = {
       scrapedAt: new Date().toISOString(),
+      profile,
       kelas,
       pendingAssignments,
       calendar,
@@ -451,7 +533,7 @@ export async function scrapeLMS(options: ScraperOptions = {}): Promise<LMSData> 
     // Simpan hasil scraping ke data cache
     if (saveDataCache) {
       try {
-        await fs.mkdir(storageDir, { recursive: true });
+        await fs.mkdir(path.dirname(cacheFile), { recursive: true });
         await fs.writeFile(cacheFile, JSON.stringify(result, null, 2), "utf-8");
         console.log(`[STORAGE] Data berhasil disimpan ke ${cacheFile}`);
       } catch (err) {
@@ -493,17 +575,59 @@ export async function scrapeLMS(options: ScraperOptions = {}): Promise<LMSData> 
 // Eksekusi CLI jika file dijalankan langsung
 const isMain = process.argv[1]?.endsWith("scraper.ts") || process.argv[1]?.endsWith("scraper.js");
 if (isMain) {
+  const cliArgs = process.argv.slice(2);
+  let cliUsername = "";
+  let cliPassword = "";
+  let cliSession = "";
+  let cliData = "";
+  let cliCheckOnly = false;
+
+  for (let i = 0; i < cliArgs.length; i++) {
+    if (cliArgs[i] === "--username" && cliArgs[i + 1]) cliUsername = cliArgs[++i];
+    else if (cliArgs[i] === "--password" && cliArgs[i + 1]) cliPassword = cliArgs[++i];
+    else if (cliArgs[i] === "--session" && cliArgs[i + 1]) cliSession = cliArgs[++i];
+    else if (cliArgs[i] === "--data" && cliArgs[i + 1]) cliData = cliArgs[++i];
+    else if (cliArgs[i] === "--check-only") cliCheckOnly = true;
+  }
+
+  const targetUser = cliUsername || LMS_USERNAME;
+  const targetPass = cliPassword || LMS_PASSWORD;
+
   console.log("=== LMS Primakara Scraper ===");
   console.log(`Target: ${LMS_URL}`);
-  console.log(`User: ${LMS_USERNAME}\n`);
+  console.log(`User: ${targetUser ? targetUser.replace(/(?<=.{3}).(?=.*@)/g, '*') : '(kosong)'}\n`);
 
-  scrapeLMS()
-    .then((data) => {
-      console.log("\n=== HASIL SCRAPING ===\n");
-      console.log(JSON.stringify(data, null, 2));
+  if (cliCheckOnly) {
+    validateCredentials(targetUser, targetPass, cliSession || undefined)
+      .then((isValid) => {
+        if (isValid) {
+          console.log("[RESULT] AUTH_SUCCESS");
+          process.exit(0);
+        } else {
+          console.log("[RESULT] AUTH_FAILED");
+          process.exit(1);
+        }
+      })
+      .catch((err) => {
+        console.error("Fatal Error:", err instanceof Error ? err.message : err);
+        process.exit(1);
+      });
+  } else {
+    scrapeLMS({
+      username: targetUser,
+      password: targetPass,
+      sessionFile: cliSession || undefined,
+      cacheFile: cliData || undefined,
     })
-    .catch((error) => {
-      console.error("Fatal Error:", error instanceof Error ? error.message : error);
-      process.exit(1);
-    });
+      .then((data) => {
+        console.log("\n=== HASIL SCRAPING ===\n");
+        console.log(`Berhasil mengambil ${data.kelas.length} kelas.`);
+        process.exit(0);
+      })
+      .catch((error) => {
+        console.error("Fatal Error:", error instanceof Error ? error.message : error);
+        process.exit(1);
+      });
+  }
 }
+

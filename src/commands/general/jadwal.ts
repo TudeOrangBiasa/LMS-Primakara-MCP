@@ -8,11 +8,12 @@ export const jadwalCommand: Command = {
   usage: '.jadwal [semua/hari]',
   category: 'General',
   execute: async (ctx: CommandContext) => {
-    let data = await getCachedLMSData();
+    const userJid = ctx.sender;
+    let data = await getCachedLMSData(userJid);
 
     if (!data) {
-      await ctx.reply('Data jadwal belum tersedia di cache. Mengambil data dari LMS Primakara, mohon tunggu sebentar...');
-      const result = await refreshLMSData();
+      await ctx.reply('Data jadwal akun Anda belum ada di cache. Sedang mengambil data dari LMS Primakara, mohon tunggu sebentar...');
+      const result = await refreshLMSData(userJid);
       if (!result.success || !result.data) {
         await ctx.reply(`Gagal mengambil data jadwal dari LMS: ${result.error || 'Terjadi kesalahan sistem'}`);
         return;
@@ -21,7 +22,11 @@ export const jadwalCommand: Command = {
     }
 
     const filterArg = ctx.args.join(' ').trim();
-    const message = formatJadwalMessage(data, filterArg);
-    await ctx.reply(message);
+    const rawMessage = formatJadwalMessage(data, filterArg);
+    const userHeader = ctx.user?.username
+      ? `[Akun: ${ctx.user.username.replace(/(?<=.{3}).(?=.*@)/g, '*')}]\n`
+      : '';
+
+    await ctx.reply(userHeader + rawMessage);
   },
 };

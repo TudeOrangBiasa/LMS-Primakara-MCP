@@ -2,73 +2,128 @@ import fs from 'fs/promises';
 import fsSync from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { exec } from 'child_process';
+import { execFile } from 'child_process';
 import { promisify } from 'util';
 import type { LMSData } from '../types/index.js';
 import { logger } from '../utils/logger.js';
+import { getUser, getUserPaths, getDecryptedPassword } from './userStore.js';
 
-const execAsync = promisify(exec);
+const execFileAsync = promisify(execFile);
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const BOT_ROOT = path.resolve(__dirname, '../..');
 
-const CACHE_PATH = path.resolve(BOT_ROOT, 'scraper/storage/lms-latest.json');
+const DEFAULT_CACHE_PATH = path.resolve(BOT_ROOT, 'scraper/storage/lms-latest.json');
 const SCRAPER_DIR = path.resolve(BOT_ROOT, 'scraper');
 
-let isScrapingInProgress = false;
+const activeUserScrapes = new Set<string>();
 
 const HARI_ORDER = ['Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu', 'Minggu'];
 
 /**
- * Baca data dari cache file lms-latest.json.
+ * Baca data dari cache file LMS milik user atau fallback default.
  */
-export async function getCachedLMSData(): Promise<LMSData | null> {
+export async function getCachedLMSData(jid?: string): Promise<LMSData | null> {
   try {
-    if (!fsSync.existsSync(CACHE_PATH)) {
+    const targetPath = jid ? getUserPaths(jid).dataFile : DEFAULT_CACHE_PATH;
+    if (!fsSync.existsSync(targetPath)) {
       return null;
     }
-    const raw = await fs.readFile(CACHE_PATH, 'utf-8');
+    const raw = await fs.readFile(targetPath, 'utf-8');
     return JSON.parse(raw) as LMSData;
   } catch (err) {
-    logger.error(err, 'Gagal membaca cache LMS:');
+    logger.error({ err, jid }, 'Gagal membaca cache LMS:');
     return null;
   }
 }
 
 /**
- * Jalankan scraper di child process untuk memperbarui data LMS.
+ * Validasi kredensial login LMS user via SSO Primakara.
  */
-export async function refreshLMSData(): Promise<{ success: boolean; data?: LMSData; error?: string }> {
-  if (isScrapingInProgress) {
+export async function verifyUserLogin(
+  username: string,
+  plainPassword: string,
+  jid?: string
+): Promise<{ success: boolean; error?: string }> {
+  try {
+    const args = ['tsx', 'src/scraper.ts', '--username', username, '--password', plainPassword, '--check-only'];
+    if (jid) {
+      const paths = getUserPaths(jid);
+      args.push('--session', paths.sessionFile);
+    }
+
+    await execFileAsync('npx', args, {
+      cwd: SCRAPER_DIR,
+      timeout: 60000,
+    });
+
+    return { success: true };
+  } catch (err) {
+    const errMsg = err instanceof Error ? err.message : String(err);
+    logger.warn({ err: errMsg, username }, 'Verifikasi kredensial LMS gagal');
+    return { success: false, error: 'Email atau password SSO LMS salah.' };
+  }
+}
+
+/**
+ * Jalankan scraper untuk memperbarui data LMS user tertentu atau default.
+ */
+export async function refreshLMSData(
+  jid?: string
+): Promise<{ success: boolean; data?: LMSData; error?: string }> {
+  const lockKey = jid || 'global';
+  if (activeUserScrapes.has(lockKey)) {
     return { success: false, error: 'Proses sinkronisasi LMS sedang berjalan, silakan tunggu sebentar.' };
   }
 
-  isScrapingInProgress = true;
-  logger.info('Menjalankan sinkronisasi data LMS...');
+  activeUserScrapes.add(lockKey);
+  logger.info({ jid: lockKey }, 'Menjalankan sinkronisasi data LMS...');
 
   try {
-    await execAsync('npx tsx src/scraper.ts', {
+    const args = ['tsx', 'src/scraper.ts'];
+
+    if (jid) {
+      const user = await getUser(jid);
+      if (!user) {
+        return { success: false, error: 'Akun Anda belum terdaftar. Silakan login terlebih dahulu.' };
+      }
+      const plainPassword = getDecryptedPassword(user);
+      const paths = getUserPaths(jid);
+
+      args.push(
+        '--username',
+        user.username,
+        '--password',
+        plainPassword,
+        '--session',
+        paths.sessionFile,
+        '--data',
+        paths.dataFile
+      );
+    }
+
+    await execFileAsync('npx', args, {
       cwd: SCRAPER_DIR,
       timeout: 120000,
-      shell: process.env.SHELL || '/usr/bin/bash',
     });
 
-    const data = await getCachedLMSData();
+    const data = await getCachedLMSData(jid);
     if (!data) {
       throw new Error('Scraper selesai tetapi file data tidak ditemukan.');
     }
 
-    logger.info('Sinkronisasi data LMS berhasil.');
+    logger.info({ jid: lockKey }, 'Sinkronisasi data LMS berhasil.');
     return { success: true, data };
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : String(err);
-    logger.error({ err }, 'Gagal menjalankan scraper LMS:');
+    logger.error({ err, jid: lockKey }, 'Gagal menjalankan scraper LMS:');
     return { success: false, error: errMsg };
   } finally {
-    isScrapingInProgress = false;
+    activeUserScrapes.delete(lockKey);
   }
 }
+
 
 function cleanCourseName(fullName: string): string {
   const parts = fullName.split('-');

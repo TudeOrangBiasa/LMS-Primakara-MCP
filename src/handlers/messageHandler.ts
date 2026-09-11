@@ -82,18 +82,52 @@ export async function handleIncomingMessage(
 
       const command = registry.get(commandName);
 
-
       if (command) {
+        // Daftar perintah publik yang tidak memerlukan login
+        const publicCommands = new Set([
+          'login',
+          'masuk',
+          'auth',
+          'menu',
+          'help',
+          'bantuan',
+          'm',
+          'groupid',
+          'idgrup',
+          'getid',
+        ]);
+
+        const cmdLower = commandName.toLowerCase();
+        const isPublic = publicCommands.has(cmdLower);
+
+        // Ambil data user
+        const { getUser, isUserLoggedIn } = await import('../services/userStore.js');
+        const loggedIn = await isUserLoggedIn(sender);
+
+        if (!isPublic && !loggedIn) {
+          await reply(
+            'Akses Ditolak: Anda belum menghubungkan akun LMS Primakara.\n\n' +
+            'Karena setiap mahasiswa memiliki status tugas dan kelas berbeda, Anda wajib login terlebih dahulu.\n\n' +
+            'Silakan buka *Chat Pribadi (Japri)* ke nomor bot ini dan kirim perintah:\n' +
+            `*${config.prefix}login <email/nim> <password>*\n\n` +
+            'Setelah login berhasil, Anda dapat menggunakan seluruh perintah bot di grup.'
+          );
+          continue;
+        }
+
+        const user = loggedIn ? await getUser(sender) : null;
+
         const ctx: CommandContext = {
           sock,
           message: msg,
           remoteJid,
           sender,
           isGroup,
-          command: commandName.toLowerCase(),
+          command: cmdLower,
           args,
           body,
           reply,
+          user,
         };
 
         try {

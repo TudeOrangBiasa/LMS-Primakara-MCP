@@ -10,7 +10,24 @@ export interface CommandContext {
   args: string[];
   body: string;
   reply: (content: string | AnyMessageContent) => Promise<proto.WebMessageInfo | undefined>;
+  user?: UserData | null;
 }
+
+export interface UserData {
+  jid: string;
+  username: string;
+  encryptedPassword: string;
+  isLoggedIn: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface UserSessionPaths {
+  userDir: string;
+  sessionFile: string;
+  dataFile: string;
+}
+
 
 export interface Command {
   name: string;
@@ -47,9 +64,17 @@ export interface CalendarData {
   events: CalendarEvent[];
 }
 
+export interface UserProfile {
+  nama: string;
+  nim: string;
+  email?: string;
+}
+
 export interface LMSData {
   scrapedAt: string;
+  profile?: UserProfile;
   kelas: KelasInfo[];
   pendingAssignments: AssignmentInfo[] | string;
   calendar: CalendarData;
 }
+
