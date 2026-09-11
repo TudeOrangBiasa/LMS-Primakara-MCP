@@ -1,0 +1,63 @@
+# BotWA-LMS Primakara
+
+Bot WhatsApp khusus asisten akademik LMS Primakara (Jadwal kuliah, Tugas pending, Auto-update 12 jam, & Auto-ping H-1 deadline).
+
+---
+
+## Fitur Utama
+
+- **Jadwal Kuliah**: `.jadwal` (hari ini), `.jadwal semua` (Senin-Jumat), `.jadwal [hari]`.
+- **Informasi Tugas**: `.tugas` (daftar tugas pending & tenggat waktu).
+- **Pembatasan 1 Grup**: Hanya aktif merespons di grup khusus yang didaftarkan via `ALLOWED_GROUP_ID`.
+- **Command Group ID**: `.groupid` untuk cek ID unik grup WhatsApp.
+- **Auto-Update 12 Jam**: Sinkronisasi data otomatis setiap 12 jam.
+- **Auto-Ping Tugas Baru**: Otomatis mengirim pesan saat ada tugas baru di portal LMS.
+- **Auto-Ping H-1 Deadline**: Pengingat otomatis saat tugas mendekati batas waktu (< 24 jam) yang belum dikumpulkan.
+- **Update Manual**: `.updatelms` (khusus admin).
+
+---
+
+## Persiapan & Instalasi Lokal / Server
+
+1. **Clone repository**:
+   ```bash
+   git clone git@github.com:YogaPradnya/LMS-ping.git
+   cd LMS-ping
+   ```
+
+2. **Jalankan Skrip Setup VM (jika di Ubuntu/Debian server)**:
+   ```bash
+   chmod +x setup_vm.sh
+   ./setup_vm.sh
+   ```
+
+3. **Install dependensi**:
+   ```bash
+   npm install
+   npm run --prefix scraper install
+   ```
+
+4. **Konfigurasi Environment**:
+   Salin `.env.example` ke `.env`:
+   ```bash
+   cp .env.example .env
+   ```
+   Lalu isi kredensial LMS dan nomor WhatsApp admin.
+
+5. **Build TypeScript**:
+   ```bash
+   npm run build
+   npm run --prefix scraper build
+   ```
+
+6. **Jalankan Bot**:
+   - Mode Development:
+     ```bash
+     npm run dev
+     ```
+   - Mode Production (PM2 24/7):
+     ```bash
+     pm2 start dist/index.js --name "bot-wa-lms"
+     pm2 save
+     pm2 startup
+     ```

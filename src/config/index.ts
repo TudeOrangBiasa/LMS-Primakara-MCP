@@ -1,0 +1,35 @@
+import dotenv from 'dotenv';
+import path from 'path';
+
+dotenv.config();
+
+export interface AppConfig {
+  prefix: string;
+  sessionDir: string;
+  logLevel: string;
+  authMode: 'qr' | 'pairing';
+  pairingPhoneNumber?: string;
+  adminNumbers: string[];
+  allowedGroupId?: string;
+  autoUpdateHours: number;
+}
+
+const parseAdminNumbers = (raw: string | undefined): string[] => {
+  if (!raw) return [];
+  return raw
+    .split(',')
+    .map((num) => num.replace(/[^0-9]/g, '').trim())
+    .filter((num) => num.length > 0);
+};
+
+export const config: AppConfig = {
+  prefix: process.env.BOT_PREFIX || '.',
+  sessionDir: path.resolve(process.cwd(), process.env.SESSION_NAME || 'session_lms'),
+  logLevel: process.env.LOG_LEVEL || 'info',
+  authMode: (process.env.AUTH_MODE as 'qr' | 'pairing') || 'qr',
+  pairingPhoneNumber: process.env.PAIRING_PHONE_NUMBER || undefined,
+  adminNumbers: parseAdminNumbers(process.env.ADMIN_NUMBERS),
+  allowedGroupId: process.env.ALLOWED_GROUP_ID?.trim() || undefined,
+  autoUpdateHours: Math.max(1, Number(process.env.AUTO_UPDATE_HOURS) || 12),
+};
+

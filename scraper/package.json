@@ -1,0 +1,33 @@
+{
+  "name": "lms-scraper",
+  "version": "1.0.0",
+  "description": "Scraper untuk LMS Primakara - ambil jadwal & tugas",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "type": "module",
+  "scripts": {
+    "scrape": "tsx src/scraper.ts",
+    "build": "tsc",
+    "start": "node dist/scraper.js"
+  },
+  "keywords": [
+    "lms",
+    "scraper",
+    "primakara"
+  ],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "dotenv": "^17.4.2",
+    "puppeteer": "^25.10.0"
+  },
+  "allowScripts": {
+    "puppeteer@25.10.0": true,
+    "esbuild@0.28.2": true
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.2",
+    "tsx": "^4.23.13",
+    "typescript": "^7.0.2"
+  }
+}

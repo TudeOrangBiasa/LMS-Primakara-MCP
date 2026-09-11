@@ -1,0 +1,55 @@
+import type { proto, WASocket, AnyMessageContent } from '@whiskeysockets/baileys';
+
+export interface CommandContext {
+  sock: WASocket;
+  message: proto.IWebMessageInfo;
+  remoteJid: string;
+  sender: string;
+  isGroup: boolean;
+  command: string;
+  args: string[];
+  body: string;
+  reply: (content: string | AnyMessageContent) => Promise<proto.WebMessageInfo | undefined>;
+}
+
+export interface Command {
+  name: string;
+  aliases?: string[];
+  description: string;
+  usage?: string;
+  category?: string;
+  execute: (ctx: CommandContext) => Promise<void>;
+}
+
+export interface KelasInfo {
+  nama: string;
+  semester: string;
+  kategori: string;
+  dosen: string;
+  jadwal: string[];
+  ruangan: string;
+  progress: string;
+}
+
+export interface AssignmentInfo {
+  nama: string;
+  deadline: string;
+  course: string;
+}
+
+export interface CalendarEvent {
+  tanggal: string;
+  event: string;
+}
+
+export interface CalendarData {
+  bulan: string;
+  events: CalendarEvent[];
+}
+
+export interface LMSData {
+  scrapedAt: string;
+  kelas: KelasInfo[];
+  pendingAssignments: AssignmentInfo[] | string;
+  calendar: CalendarData;
+}

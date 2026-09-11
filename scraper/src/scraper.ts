@@ -1,0 +1,500 @@
+import puppeteer, { type Page, type Browser } from "puppeteer";
+import dotenv from "dotenv";
+import { fileURLToPath } from "url";
+import path from "path";
+import fs from "fs/promises";
+import fsSync from "fs";
+import type {
+  KelasInfo,
+  AssignmentInfo,
+  CalendarEvent,
+  CalendarData,
+  LMSData,
+  ScraperOptions,
+} from "./types.js";
+
+export * from "./types.js";
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const PROJECT_ROOT = path.resolve(__dirname, "..");
+
+dotenv.config({ path: path.resolve(PROJECT_ROOT, ".env") });
+
+const LMS_URL = process.env.LMS_URL || "https://lms.primakara.ac.id";
+const LMS_USERNAME = process.env.LMS_USERNAME || "";
+const LMS_PASSWORD = process.env.LMS_PASSWORD || "";
+
+/**
+ * Cek apakah halaman saat ini sudah dalam keadaan login di dashboard LMS.
+ */
+async function isLoggedIn(page: Page): Promise<boolean> {
+  const url = page.url();
+  if (!url.includes("lms.primakara.ac.id") || url.includes("/login/")) {
+    return false;
+  }
+
+  return await page.evaluate(() => {
+    const text = document.body.textContent || "";
+    if (text.includes("guest access") || text.includes("Log in")) {
+      return false;
+    }
+    const hasUserMenu = !!document.querySelector(".usermenu, .userbutton, [data-region='usermenu']");
+    const hasDashboard = !!document.querySelector("[data-region='myoverview'], .block_myoverview, .dashboard-card-deck");
+    return hasUserMenu || hasDashboard;
+  });
+}
+
+/**
+ * Simpan cookie session ke file lokal.
+ */
+async function saveCookies(page: Page, filePath: string): Promise<void> {
+  try {
+    const cookies = await page.cookies();
+    await fs.mkdir(path.dirname(filePath), { recursive: true });
+    await fs.writeFile(filePath, JSON.stringify(cookies, null, 2), "utf-8");
+  } catch (err) {
+    console.warn("[SESSION] Gagal menyimpan cookies:", err instanceof Error ? err.message : err);
+  }
+}
+
+/**
+ * Load cookie session dari file lokal ke browser page.
+ */
+async function loadCookies(page: Page, filePath: string): Promise<boolean> {
+  try {
+    if (!fsSync.existsSync(filePath)) return false;
+    const content = await fs.readFile(filePath, "utf-8");
+    const cookies = JSON.parse(content);
+    if (!Array.isArray(cookies) || cookies.length === 0) return false;
+    await page.setCookie(...cookies);
+    return true;
+  } catch (err) {
+    console.warn("[SESSION] Gagal memuat cookies:", err instanceof Error ? err.message : err);
+    return false;
+  }
+}
+
+/**
+ * Login ke LMS via SSO Primakara.
+ * Flow: LMS /login/index.php -> redirect ke SSO -> isi form -> redirect balik ke LMS.
+ */
+async function loginViaSSO(page: Page): Promise<void> {
+  console.log("[LOGIN] Navigasi ke login LMS...");
+  await page.goto(`${LMS_URL}/login/index.php`, {
+    waitUntil: "networkidle2",
+    timeout: 30000,
+  });
+
+  let currentUrl = page.url();
+
+  if (currentUrl.includes("lms.primakara.ac.id")) {
+    const ssoLink = await page.$(
+      'a[href*="auth/oidc"], a[href*="oauth2"], .potentialidp a, a[title*="SSO"], .login-identityproviders a, a[href*="auth/sso"]'
+    );
+
+    if (ssoLink) {
+      await ssoLink.click();
+      await page.waitForNavigation({ waitUntil: "networkidle2", timeout: 30000 }).catch(() => {});
+      await new Promise((r) => setTimeout(r, 2000));
+      currentUrl = page.url();
+    } else {
+      const ssoHref = await page.evaluate(() => {
+        const links = Array.from(document.querySelectorAll("a"));
+        const sso = links.find(
+          (a) =>
+            a.href.includes("sso") ||
+            a.href.includes("oauth") ||
+            a.href.includes("oidc") ||
+            (a.textContent || "").toLowerCase().includes("sso")
+        );
+        return sso?.href || "";
+      });
+
+      if (ssoHref) {
+        await page.goto(ssoHref, { waitUntil: "networkidle2", timeout: 30000 });
+        currentUrl = page.url();
+      }
+    }
+  }
+
+  if (currentUrl.includes("sso.primakara.ac.id")) {
+    await page.waitForSelector("#email", { timeout: 10000 });
+    await page.type("#email", LMS_USERNAME);
+    await page.type("#password", LMS_PASSWORD);
+    await page.click('button[type="submit"]');
+
+    await page.waitForNavigation({ waitUntil: "networkidle2", timeout: 30000 }).catch(() => {});
+    await new Promise((r) => setTimeout(r, 3000));
+
+    currentUrl = page.url();
+    if (currentUrl.includes("sso.primakara.ac.id/login")) {
+      throw new Error("SSO Login gagal. Cek kredensial di .env.");
+    }
+
+    let retries = 0;
+    while (retries < 5 && !currentUrl.includes("/my/")) {
+      await new Promise((r) => setTimeout(r, 2000));
+      currentUrl = page.url();
+      if (currentUrl.includes("/my/") || currentUrl.includes("lms.primakara.ac.id")) break;
+      retries++;
+    }
+  }
+
+  if (!page.url().includes("/my/")) {
+    await page.goto(`${LMS_URL}/my/`, { waitUntil: "networkidle2", timeout: 30000 });
+    await new Promise((r) => setTimeout(r, 3000));
+  }
+
+  const authenticated = await isLoggedIn(page);
+  if (!authenticated) {
+    throw new Error("Gagal autentikasi ke LMS. Masih berstatus guest atau belum login.");
+  }
+
+  console.log("[LOGIN] Berhasil masuk ke dashboard LMS via SSO.");
+}
+
+/**
+ * Bersihkan teks jadwal dari karakter atau teks tambahan.
+ */
+function cleanJadwal(text: string): string {
+  return text
+    .replace(/\+\d+\s*lainnya\s*[^\w]*/gi, "")
+    .replace(/[\u25BC\u25B2]/g, "")
+    .trim();
+}
+
+/**
+ * Pisahkan teks jadwal dan ruangan yang tergabung.
+ */
+function splitJadwalRuangan(text: string): { jadwal: string; ruangan: string } {
+  const match = text.match(/^(.+?\d{2}[.:]\d{2})\s*(Ruang\s+\S+|Laboratorium\s+\S+(?:\s+\S+)?|Online|Lab\s+\S+)?$/i);
+  if (match) {
+    return {
+      jadwal: match[1].trim(),
+      ruangan: (match[2] || "").trim(),
+    };
+  }
+  return { jadwal: text.trim(), ruangan: "" };
+}
+
+/**
+ * Scrape data semua kelas yang terdaftar.
+ */
+export async function scrapeKelas(page: Page): Promise<KelasInfo[]> {
+  console.log("[KELAS] Mengambil data kelas...");
+
+  if (!page.url().includes("/my/")) {
+    await page.goto(`${LMS_URL}/my/`, { waitUntil: "networkidle2", timeout: 30000 });
+  }
+
+  try {
+    await page.waitForSelector('a.course-card[data-course-id]', { timeout: 15000 });
+  } catch {
+    console.log("[KELAS] Menunggu elemen course cards timeout, mencoba ekstrak elemen yang ada...");
+  }
+  await new Promise((r) => setTimeout(r, 2500));
+
+  const rawKelas = await page.evaluate(() => {
+    const result: {
+      nama: string;
+      semester: string;
+      kategori: string;
+      dosen: string;
+      rawTexts: string[];
+      progress: string;
+    }[] = [];
+
+    const courseCards = document.querySelectorAll('a.course-card[data-course-id]');
+    if (courseCards.length === 0) return result;
+
+    courseCards.forEach((card) => {
+      const multilineEl = card.querySelector('span.multiline');
+      const nama = multilineEl?.getAttribute('title') || multilineEl?.textContent?.trim() || "";
+      if (!nama) return;
+
+      const categoryEl = card.querySelector('span.categoryname');
+      const semester = categoryEl?.textContent?.trim() || "";
+
+      const kategoriEl = card.querySelector('.text-card-p');
+      const kategori = kategoriEl?.textContent?.trim() || "";
+
+      let dosen = "";
+      let progress = "";
+
+      const rawTexts: string[] = [];
+      const allParagraphs = card.querySelectorAll('p');
+      allParagraphs.forEach((p) => {
+        const text = p.textContent?.trim() || "";
+        if (!text || text === kategori) return;
+
+        if (text.match(/^[A-Z\s]+$/) && text.length > 5 && !dosen) {
+          dosen = text;
+          return;
+        }
+
+        rawTexts.push(text);
+      });
+
+      const progressEl = card.querySelector('.progress-text, [class*="progress"]');
+      if (progressEl) {
+        const pText = progressEl.textContent?.trim() || "";
+        const percentMatch = pText.match(/(\d+)%/);
+        progress = percentMatch ? `${percentMatch[1]}%` : "";
+      }
+
+      result.push({ nama, semester, kategori, dosen, rawTexts, progress });
+    });
+
+    return result;
+  });
+
+  const kelas: KelasInfo[] = rawKelas.map((raw) => {
+    const jadwal: string[] = [];
+    let ruangan = "";
+
+    for (const text of raw.rawTexts) {
+      const cleaned = cleanJadwal(text);
+      if (!cleaned) continue;
+
+      if (cleaned.match(/senin|selasa|rabu|kamis|jumat|sabtu|minggu/i) && cleaned.match(/\d{2}[.:]\d{2}/)) {
+        const parsed = splitJadwalRuangan(cleaned);
+        jadwal.push(parsed.jadwal);
+        if (parsed.ruangan && !ruangan) ruangan = parsed.ruangan;
+      } else if (/ruang|laboratorium|lab\s|online/i.test(cleaned)) {
+        if (!ruangan) ruangan = cleaned;
+      }
+    }
+
+    return {
+      nama: raw.nama,
+      semester: raw.semester,
+      kategori: raw.kategori,
+      dosen: raw.dosen,
+      jadwal,
+      ruangan,
+      progress: raw.progress,
+    };
+  });
+
+  console.log(`[KELAS] Ditemukan ${kelas.length} kelas.`);
+  return kelas;
+}
+
+/**
+ * Scrape status pending assignments.
+ */
+export async function scrapePendingAssignments(page: Page): Promise<AssignmentInfo[] | string> {
+  console.log("[TUGAS] Mengambil data pending assignments...");
+
+  const result = await page.evaluate(() => {
+    const allBlocks = document.querySelectorAll('.block, [data-block], aside .card, .card');
+
+    for (const block of allBlocks) {
+      const header = block.querySelector('h5, .card-title, .header-text, .card-header');
+      const headerText = header?.textContent?.trim() || "";
+
+      if (headerText.toLowerCase().includes("pending") || headerText.toLowerCase().includes("assignment")) {
+        const blockText = block.textContent || "";
+
+        if (blockText.includes("Hooray") || blockText.includes("submitted all")) {
+          return "Semua tugas sudah dikumpulkan.";
+        }
+
+        const items = block.querySelectorAll('li, .event-list-item');
+        const assignments: AssignmentInfo[] = [];
+
+        items.forEach((item) => {
+          const namaEl = item.querySelector('a, .event-name');
+          const deadlineEl = item.querySelector('time, .date, .text-muted');
+          const courseEl = item.querySelector('.course-name, .dimmed');
+
+          const nama = namaEl?.textContent?.trim() || "";
+          if (nama) {
+            assignments.push({
+              nama,
+              deadline: deadlineEl?.textContent?.trim() || "",
+              course: courseEl?.textContent?.trim() || "",
+            });
+          }
+        });
+
+        if (assignments.length > 0) return assignments;
+      }
+    }
+
+    const bodyText = document.body.textContent || "";
+    if (bodyText.includes("Hooray") && bodyText.includes("submitted all")) {
+      return "Semua tugas sudah dikumpulkan.";
+    }
+
+    return "Tidak ada data pending assignments ditemukan.";
+  });
+
+  console.log(`[TUGAS] ${typeof result === "string" ? result : `Ditemukan ${result.length} tugas pending.`}`);
+  return result;
+}
+
+/**
+ * Scrape data kalender bulan ini.
+ */
+export async function scrapeCalendar(page: Page): Promise<CalendarData> {
+  console.log("[KALENDER] Mengambil data calendar...");
+
+  const calendar = await page.evaluate(() => {
+    const events: CalendarEvent[] = [];
+
+    const monthEl = document.querySelector(
+      '.calendar-controls .current, .calendarwrapper .current, [data-region="calendar"] .current'
+    );
+    const bulan = monthEl?.textContent?.trim() || "";
+
+    const dayLinks = document.querySelectorAll('.calendarmonth td a, .minicalendar td a, td[data-day] a');
+    dayLinks.forEach((link) => {
+      const title = link.getAttribute("title") || "";
+      const day = link.textContent?.trim() || "";
+      if (title || day) {
+        events.push({ tanggal: day, event: title || "Ada event" });
+      }
+    });
+
+    return { bulan, events };
+  });
+
+  console.log(`[KALENDER] Bulan: ${calendar.bulan}, ${calendar.events.length} events.`);
+  return calendar;
+}
+
+/**
+ * Main scraper function yang dapat di-import dan dipanggil oleh module lain.
+ */
+export async function scrapeLMS(options: ScraperOptions = {}): Promise<LMSData> {
+  const {
+    headless = true,
+    useSessionCache = true,
+    saveDataCache = true,
+    storageDir = path.resolve(PROJECT_ROOT, "storage"),
+    retryCount = 1,
+  } = options;
+
+  if (!LMS_USERNAME || !LMS_PASSWORD) {
+    throw new Error("LMS_USERNAME dan LMS_PASSWORD belum diatur di .env");
+  }
+
+  const sessionFile = path.resolve(storageDir, "session.json");
+  const cacheFile = path.resolve(storageDir, "lms-latest.json");
+
+  let browser: Browser | null = null;
+
+  const runScrape = async (isRetry = false): Promise<LMSData> => {
+    browser = await puppeteer.launch({
+      headless,
+      args: ["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage"],
+    });
+
+    const page = await browser.newPage();
+    await page.setViewport({ width: 1280, height: 900 });
+    await page.setUserAgent(
+      "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+    );
+
+    let loggedIn = false;
+
+    // Coba gunakan session cache jika diaktifkan dan bukan retry paksa
+    if (useSessionCache && !isRetry) {
+      const hasCookies = await loadCookies(page, sessionFile);
+      if (hasCookies) {
+        console.log("[SESSION] Mencoba autentikasi menggunakan session cache...");
+        await page.goto(`${LMS_URL}/my/`, { waitUntil: "networkidle2", timeout: 30000 });
+        loggedIn = await isLoggedIn(page);
+
+        if (loggedIn) {
+          console.log("[SESSION] Session cache valid. Login SSO dilewati.");
+        } else {
+          console.log("[SESSION] Session cache kadaluarsa, perlu login ulang via SSO.");
+        }
+      }
+    }
+
+    // Jika belum login, jalankan flow login SSO
+    if (!loggedIn) {
+      await loginViaSSO(page);
+      if (useSessionCache) {
+        await saveCookies(page, sessionFile);
+        console.log("[SESSION] Session cookies berhasil disimpan.");
+      }
+    }
+
+    // Ekstraksi data
+    const [kelas, pendingAssignments, calendar] = await Promise.all([
+      scrapeKelas(page),
+      scrapePendingAssignments(page),
+      scrapeCalendar(page),
+    ]);
+
+    const result: LMSData = {
+      scrapedAt: new Date().toISOString(),
+      kelas,
+      pendingAssignments,
+      calendar,
+    };
+
+    // Simpan hasil scraping ke data cache
+    if (saveDataCache) {
+      try {
+        await fs.mkdir(storageDir, { recursive: true });
+        await fs.writeFile(cacheFile, JSON.stringify(result, null, 2), "utf-8");
+        console.log(`[STORAGE] Data berhasil disimpan ke ${cacheFile}`);
+      } catch (err) {
+        console.warn("[STORAGE] Gagal menyimpan cache data:", err instanceof Error ? err.message : err);
+      }
+    }
+
+    return result;
+  };
+
+  try {
+    return await runScrape(false);
+  } catch (err) {
+    if (browser) {
+      await (browser as Browser).close().catch(() => {});
+      browser = null;
+    }
+
+    if (retryCount > 0) {
+      console.warn(`[RETRY] Scraping gagal (${err instanceof Error ? err.message : err}). Mencoba ulang tanpa cache session...`);
+      // Hapus session file jika ada kemungkinan session corrupt
+      try {
+        if (fsSync.existsSync(sessionFile)) {
+          await fs.unlink(sessionFile);
+        }
+      } catch {}
+
+      return await runScrape(true);
+    }
+
+    throw err;
+  } finally {
+    if (browser) {
+      await (browser as Browser).close().catch(() => {});
+    }
+  }
+}
+
+// Eksekusi CLI jika file dijalankan langsung
+const isMain = process.argv[1]?.endsWith("scraper.ts") || process.argv[1]?.endsWith("scraper.js");
+if (isMain) {
+  console.log("=== LMS Primakara Scraper ===");
+  console.log(`Target: ${LMS_URL}`);
+  console.log(`User: ${LMS_USERNAME}\n`);
+
+  scrapeLMS()
+    .then((data) => {
+      console.log("\n=== HASIL SCRAPING ===\n");
+      console.log(JSON.stringify(data, null, 2));
+    })
+    .catch((error) => {
+      console.error("Fatal Error:", error instanceof Error ? error.message : error);
+      process.exit(1);
+    });
+}

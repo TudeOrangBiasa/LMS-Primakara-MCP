@@ -1,0 +1,14 @@
+node_modules/
+dist/
+.env
+.env.*
+!.env.example
+session/
+session*/
+scraper/storage/
+scraper/debug-*.png
+scraper/.env
+scraper/dist/
+scratch/
+*.log
+.DS_Store
