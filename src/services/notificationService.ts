@@ -137,18 +137,18 @@ export async function saveTracker(data: TrackerData): Promise<void> {
  * Mengirim pesan ke target grup yang diizinkan atau admin.
  */
 async function sendNotification(sock: WASocket, message: string): Promise<void> {
-  const targets: string[] = [];
+  // Hanya kirim ke grup yang di-ACC di ALLOWED_GROUP_ID
+  const targets: string[] = [...config.allowedGroupIds];
 
-  if (config.allowedGroupId) {
-    targets.push(config.allowedGroupId);
-  } else if (config.adminNumbers.length > 0) {
+  // Jika tidak ada grup yang di-ACC sama sekali, kirim ke admin sebagai fallback
+  if (targets.length === 0 && config.adminNumbers.length > 0) {
     for (const num of config.adminNumbers) {
       targets.push(`${num}@s.whatsapp.net`);
     }
   }
 
   if (targets.length === 0) {
-    logger.warn('Tidak ada target penerima notifikasi (ALLOWED_GROUP_ID dan ADMIN_NUMBERS kosong).');
+    logger.warn('Tidak ada grup ter-ACC untuk notifikasi (ALLOWED_GROUP_ID kosong). Notifikasi tidak dikirim.');
     return;
   }
 

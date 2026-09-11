@@ -68,10 +68,10 @@ export async function handleIncomingMessage(
 
       const [commandName, ...args] = trimmed.split(/\s+/);
 
-      // Filter grup: jika diatur hanya untuk 1 grup khusus
-      if (config.allowedGroupId) {
+      // Filter grup: jika diatur hanya untuk grup-grup khusus yang di-ACC
+      if (config.allowedGroupIds.length > 0) {
         const cmdLower = commandName.toLowerCase();
-        const isAllowedGroup = remoteJid === config.allowedGroupId;
+        const isAllowedGroup = config.allowedGroupIds.includes(remoteJid);
         const isAllowedAdminPrivate = !isGroup && isAdmin(sender);
         const isGroupIdCommand = ['groupid', 'idgrup', 'getid'].includes(cmdLower);
 

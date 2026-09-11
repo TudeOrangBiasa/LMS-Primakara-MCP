@@ -11,6 +11,7 @@ export interface AppConfig {
   pairingPhoneNumber?: string;
   adminNumbers: string[];
   allowedGroupId?: string;
+  allowedGroupIds: string[];
   autoUpdateHours: number;
 }
 
@@ -22,6 +23,16 @@ const parseAdminNumbers = (raw: string | undefined): string[] => {
     .filter((num) => num.length > 0);
 };
 
+const parseGroupIds = (raw: string | undefined): string[] => {
+  if (!raw) return [];
+  return raw
+    .split(',')
+    .map((id) => id.trim())
+    .filter((id) => id.length > 0);
+};
+
+const parsedGroupIds = parseGroupIds(process.env.ALLOWED_GROUP_ID);
+
 export const config: AppConfig = {
   prefix: process.env.BOT_PREFIX || '.',
   sessionDir: path.resolve(process.cwd(), process.env.SESSION_NAME || 'session_lms'),
@@ -29,7 +40,8 @@ export const config: AppConfig = {
   authMode: (process.env.AUTH_MODE as 'qr' | 'pairing') || 'qr',
   pairingPhoneNumber: process.env.PAIRING_PHONE_NUMBER || undefined,
   adminNumbers: parseAdminNumbers(process.env.ADMIN_NUMBERS),
-  allowedGroupId: process.env.ALLOWED_GROUP_ID?.trim() || undefined,
+  allowedGroupId: parsedGroupIds[0] || undefined,
+  allowedGroupIds: parsedGroupIds,
   autoUpdateHours: Math.max(1, Number(process.env.AUTO_UPDATE_HOURS) || 12),
 };
 
