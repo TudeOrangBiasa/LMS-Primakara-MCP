@@ -18,12 +18,21 @@ export * from "./types.js";
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PROJECT_ROOT = path.resolve(__dirname, "..");
+const SCRAPER_ENV = path.resolve(PROJECT_ROOT, ".env");
+const PARENT_ENV = path.resolve(PROJECT_ROOT, "../.env");
 
-dotenv.config({ path: path.resolve(PROJECT_ROOT, ".env") });
+if (fsSync.existsSync(SCRAPER_ENV)) {
+  dotenv.config({ path: SCRAPER_ENV });
+} else if (fsSync.existsSync(PARENT_ENV)) {
+  dotenv.config({ path: PARENT_ENV });
+} else {
+  dotenv.config();
+}
 
 const LMS_URL = process.env.LMS_URL || "https://lms.primakara.ac.id";
 const LMS_USERNAME = process.env.LMS_USERNAME || "";
 const LMS_PASSWORD = process.env.LMS_PASSWORD || "";
+
 
 /**
  * Cek apakah halaman saat ini sudah dalam keadaan login di dashboard LMS.
