@@ -135,12 +135,9 @@ function renderHtmlPage(token: string, jid: string): string {
       Nomor WhatsApp: <strong>+${maskedJid}</strong>
     </div>
 
-    <!-- Opsi 1: Buka Portal SSO Primakara -->
-    <a href="https://sso.primakara.ac.id/login" target="_blank" class="btn btn-primary">
-      Buka Portal SSO Primakara
-    </a>
-
-    <div class="divider">ATAU INPUT KREDENSIAL</div>
+    <p style="margin-bottom: 16px; font-size: 13px; color: #4b4f56;">
+      Masukkan akun SSO Primakara Anda di bawah ini untuk menghubungkan data tugas dan jadwal ke WhatsApp Anda:
+    </p>
 
     <form id="authForm">
       <div class="form-group">
