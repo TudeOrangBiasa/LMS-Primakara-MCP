@@ -70,11 +70,21 @@ export async function handleIncomingMessage(
 
       // Filter grup: jika diatur hanya untuk 1 grup khusus
       if (config.allowedGroupId) {
+        const cmdLower = commandName.toLowerCase();
         const isAllowedGroup = remoteJid === config.allowedGroupId;
         const isAllowedAdminPrivate = !isGroup && isAdmin(sender);
-        const isGroupIdCommand = ['groupid', 'idgrup', 'getid'].includes(commandName.toLowerCase());
+        const isGroupIdCommand = ['groupid', 'idgrup', 'getid'].includes(cmdLower);
 
-        if (!isAllowedGroup && !isAllowedAdminPrivate && !isGroupIdCommand) {
+        // Izinkan chat pribadi untuk perintah login, akun, dan bantuan
+        const isAllowedPrivateUser = !isGroup && [
+          'login', 'masuk', 'auth',
+          'logout', 'keluar',
+          'status', 'stat', 'profil', 'profile', 'me', 'identitas',
+          'menu', 'help', 'bantuan', 'm',
+          'tugas', 'jadwal'
+        ].includes(cmdLower);
+
+        if (!isAllowedGroup && !isAllowedAdminPrivate && !isGroupIdCommand && !isAllowedPrivateUser) {
           logger.debug({ remoteJid, sender, command: commandName }, 'Pesan diabaikan: bukan grup yang diizinkan');
           continue;
         }
