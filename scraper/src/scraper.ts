@@ -86,6 +86,22 @@ async function loadCookies(page: Page, filePath: string): Promise<boolean> {
 }
 
 /**
+ * Optimasi request Puppeteer: blokir aset berat (gambar, font, media)
+ * untuk menghemat bandwidth & mempercepat loading secara drastis di VM.
+ */
+async function setupPageOptimizations(page: Page): Promise<void> {
+  await page.setRequestInterception(true);
+  page.on("request", (req) => {
+    const resourceType = req.resourceType();
+    if (["image", "media", "font"].includes(resourceType)) {
+      req.abort();
+    } else {
+      req.continue();
+    }
+  });
+}
+
+/**
  * Login ke LMS via SSO Primakara.
  * Flow: LMS /login/index.php -> redirect ke SSO -> isi form -> redirect balik ke LMS.
  */
@@ -95,8 +111,9 @@ async function loginViaSSO(
   password: string = LMS_PASSWORD
 ): Promise<void> {
   console.log(`[LOGIN] Navigasi ke login LMS untuk user ${username ? username.replace(/(?<=.{3}).(?=.*@)/g, '*') : 'default'}...`);
+  
   await page.goto(`${LMS_URL}/login/index.php`, {
-    waitUntil: "networkidle2",
+    waitUntil: "domcontentloaded",
     timeout: 30000,
   });
 
@@ -109,8 +126,7 @@ async function loginViaSSO(
 
     if (ssoLink) {
       await ssoLink.click();
-      await page.waitForNavigation({ waitUntil: "networkidle2", timeout: 30000 }).catch(() => {});
-      await new Promise((r) => setTimeout(r, 2000));
+      await page.waitForNavigation({ waitUntil: "domcontentloaded", timeout: 30000 }).catch(() => {});
       currentUrl = page.url();
     } else {
       const ssoHref = await page.evaluate(() => {
@@ -126,20 +142,20 @@ async function loginViaSSO(
       });
 
       if (ssoHref) {
-        await page.goto(ssoHref, { waitUntil: "networkidle2", timeout: 30000 });
+        await page.goto(ssoHref, { waitUntil: "domcontentloaded", timeout: 30000 });
         currentUrl = page.url();
       }
     }
   }
 
   if (currentUrl.includes("sso.primakara.ac.id")) {
-    await page.waitForSelector("#email", { timeout: 10000 });
+    await page.waitForSelector("#email", { timeout: 15000 });
     await page.type("#email", username);
     await page.type("#password", password);
     await page.click('button[type="submit"]');
 
-    await page.waitForNavigation({ waitUntil: "networkidle2", timeout: 30000 }).catch(() => {});
-    await new Promise((r) => setTimeout(r, 3000));
+    await page.waitForNavigation({ waitUntil: "domcontentloaded", timeout: 30000 }).catch(() => {});
+    await new Promise((r) => setTimeout(r, 1500));
 
     currentUrl = page.url();
     if (currentUrl.includes("sso.primakara.ac.id/login")) {
@@ -147,8 +163,8 @@ async function loginViaSSO(
     }
 
     let retries = 0;
-    while (retries < 5 && !currentUrl.includes("/my/")) {
-      await new Promise((r) => setTimeout(r, 2000));
+    while (retries < 6 && !currentUrl.includes("/my/")) {
+      await new Promise((r) => setTimeout(r, 1500));
       currentUrl = page.url();
       if (currentUrl.includes("/my/") || currentUrl.includes("lms.primakara.ac.id")) break;
       retries++;
@@ -156,8 +172,8 @@ async function loginViaSSO(
   }
 
   if (!page.url().includes("/my/")) {
-    await page.goto(`${LMS_URL}/my/`, { waitUntil: "networkidle2", timeout: 30000 });
-    await new Promise((r) => setTimeout(r, 3000));
+    await page.goto(`${LMS_URL}/my/`, { waitUntil: "domcontentloaded", timeout: 30000 });
+    await new Promise((r) => setTimeout(r, 1500));
   }
 
   const authenticated = await isLoggedIn(page);
@@ -199,7 +215,7 @@ export async function scrapeKelas(page: Page): Promise<KelasInfo[]> {
   console.log("[KELAS] Mengambil data kelas...");
 
   if (!page.url().includes("/my/")) {
-    await page.goto(`${LMS_URL}/my/`, { waitUntil: "networkidle2", timeout: 30000 });
+    await page.goto(`${LMS_URL}/my/`, { waitUntil: "domcontentloaded", timeout: 30000 });
   }
 
   try {
@@ -432,6 +448,7 @@ export async function validateCredentials(
 
   try {
     const page = await browser.newPage();
+    await setupPageOptimizations(page);
     await page.setViewport({ width: 1280, height: 900 });
     await page.setUserAgent(
       "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
@@ -482,6 +499,7 @@ export async function scrapeLMS(options: ScraperOptions = {}): Promise<LMSData> 
     });
 
     const page = await browser.newPage();
+    await setupPageOptimizations(page);
     await page.setViewport({ width: 1280, height: 900 });
     await page.setUserAgent(
       "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
@@ -494,7 +512,7 @@ export async function scrapeLMS(options: ScraperOptions = {}): Promise<LMSData> 
       const hasCookies = await loadCookies(page, sessionFile);
       if (hasCookies) {
         console.log("[SESSION] Mencoba autentikasi menggunakan session cache...");
-        await page.goto(`${LMS_URL}/my/`, { waitUntil: "networkidle2", timeout: 30000 });
+        await page.goto(`${LMS_URL}/my/`, { waitUntil: "domcontentloaded", timeout: 30000 });
         loggedIn = await isLoggedIn(page);
 
         if (loggedIn) {

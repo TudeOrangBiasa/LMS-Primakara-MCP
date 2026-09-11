@@ -55,13 +55,18 @@ export async function verifyUserLogin(
 
     await execFileAsync('npx', args, {
       cwd: SCRAPER_DIR,
-      timeout: 60000,
+      timeout: 120000,
     });
 
     return { success: true };
-  } catch (err) {
+  } catch (err: any) {
     const errMsg = err instanceof Error ? err.message : String(err);
     logger.warn({ err: errMsg, username }, 'Verifikasi kredensial LMS gagal');
+
+    if (err?.killed || err?.signal === 'SIGTERM' || errMsg.includes('timed out') || errMsg.includes('ETIMEDOUT')) {
+      return { success: false, error: 'Koneksi ke server LMS/SSO timeout (proses terlalu lama). Silakan coba lagi.' };
+    }
+
     return { success: false, error: 'Email atau password SSO LMS salah.' };
   }
 }
@@ -105,7 +110,7 @@ export async function refreshLMSData(
 
     await execFileAsync('npx', args, {
       cwd: SCRAPER_DIR,
-      timeout: 120000,
+      timeout: 180000,
     });
 
     const data = await getCachedLMSData(jid);
