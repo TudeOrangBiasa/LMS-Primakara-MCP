@@ -14,6 +14,7 @@ sudo apt-get install -y \
   curl \
   git \
   wget \
+  unzip \
   gnupg \
   ca-certificates \
   fonts-liberation \
