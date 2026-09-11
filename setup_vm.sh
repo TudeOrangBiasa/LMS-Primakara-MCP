@@ -60,6 +60,11 @@ echo "NPM version:  $(npm -v)"
 echo "=== [4/4] Menginstall PM2 Global ==="
 sudo npm install -g pm2
 
+echo "=== Mengunduh Browser Chrome untuk Puppeteer Scraper ==="
+if [ -d "scraper" ]; then
+  npx --prefix scraper puppeteer browsers install chrome || true
+fi
+
 echo ""
 echo "============================================================"
 echo " Setup VM Selesai! Server siap menjalankan BotWA-LMS."
