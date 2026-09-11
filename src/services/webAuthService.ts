@@ -11,10 +11,12 @@ interface LoginToken {
   expiresAt: number;
 }
 
-const activeTokens = new Map<string, LoginToken>();
-const TOKEN_TTL_MS = 15 * 60 * 1000; // 15 menit
-
+const TOKEN_TTL_MS = 30 * 60 * 1000; // 30 menit
 let serverInstance: http.Server | null = null;
+
+function getAuthSecret(): string {
+  return process.env.ENCRYPTION_KEY || 'botwa-lms-secure-default-key-32b!';
+}
 
 /**
  * Deteksi IP lokal jaringan (misal 192.168.x.x) agar bisa diakses dari HP di Wi-Fi yang sama
@@ -32,13 +34,45 @@ export function getLocalIpAddress(): string {
 }
 
 /**
- * Buat token login untuk user WhatsApp
+ * Buat HMAC Signed Token stateless (aman & tahan restart server)
  */
 export function generateAuthToken(jid: string): string {
-  const token = crypto.randomBytes(16).toString('hex');
   const expiresAt = Date.now() + TOKEN_TTL_MS;
-  activeTokens.set(token, { jid, expiresAt });
-  return token;
+  const payload = Buffer.from(JSON.stringify({ j: jid, e: expiresAt })).toString('base64url');
+  const signature = crypto.createHmac('sha256', getAuthSecret()).update(payload).digest('base64url');
+  return `${payload}.${signature}`;
+}
+
+/**
+ * Verifikasi HMAC Signed Token
+ */
+export function verifyAuthToken(token: string): { jid: string; valid: boolean; expired: boolean } {
+  try {
+    const parts = token.split('.');
+    if (parts.length !== 2) {
+      return { jid: '', valid: false, expired: false };
+    }
+
+    const [payloadBase64, signature] = parts;
+    const expectedSig = crypto.createHmac('sha256', getAuthSecret()).update(payloadBase64).digest('base64url');
+
+    if (!crypto.timingSafeEqual(Buffer.from(signature), Buffer.from(expectedSig))) {
+      return { jid: '', valid: false, expired: false };
+    }
+
+    const data = JSON.parse(Buffer.from(payloadBase64, 'base64url').toString('utf-8'));
+    if (!data.j || !data.e) {
+      return { jid: '', valid: false, expired: false };
+    }
+
+    if (Date.now() > data.e) {
+      return { jid: data.j, valid: false, expired: true };
+    }
+
+    return { jid: data.j, valid: true, expired: false };
+  } catch {
+    return { jid: '', valid: false, expired: false };
+  }
 }
 
 /**
@@ -173,6 +207,19 @@ function renderHtmlPage(token: string, jid: string): string {
 </html>`;
 }
 
+export function stopWebAuthServer(): Promise<void> {
+  return new Promise((resolve) => {
+    if (serverInstance) {
+      serverInstance.close(() => {
+        serverInstance = null;
+        resolve();
+      });
+    } else {
+      resolve();
+    }
+  });
+}
+
 /**
  * Jalankan HTTP Web Server untuk autentikasi
  */
@@ -198,22 +245,27 @@ export function startWebAuthServer(port: number = 3456): http.Server {
     // Endpoint: Halaman Web Login
     if (url.pathname === '/auth') {
       const token = url.searchParams.get('token');
-      if (!token || !activeTokens.has(token)) {
+      if (!token) {
         res.writeHead(400, { 'Content-Type': 'text/html; charset=utf-8' });
-        res.end('<h3>Tautan tidak valid atau sudah kedaluwarsa. Silakan minta tautan baru via bot WhatsApp (.login).</h3>');
+        res.end('<h3>Tautan tidak valid. Silakan minta tautan baru via bot WhatsApp (.login).</h3>');
         return;
       }
 
-      const session = activeTokens.get(token)!;
-      if (Date.now() > session.expiresAt) {
-        activeTokens.delete(token);
+      const authCheck = verifyAuthToken(token);
+      if (authCheck.expired) {
         res.writeHead(410, { 'Content-Type': 'text/html; charset=utf-8' });
         res.end('<h3>Tautan login telah kedaluwarsa. Silakan ketik .login di WhatsApp untuk meminta tautan baru.</h3>');
         return;
       }
 
+      if (!authCheck.valid) {
+        res.writeHead(400, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end('<h3>Tautan tidak valid atau sudah kedaluwarsa. Silakan minta tautan baru via bot WhatsApp (.login).</h3>');
+        return;
+      }
+
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-      res.end(renderHtmlPage(token, session.jid));
+      res.end(renderHtmlPage(token, authCheck.jid));
       return;
     }
 
@@ -231,34 +283,38 @@ export function startWebAuthServer(port: number = 3456): http.Server {
           const username = payload.username;
           const password = payload.password;
 
-          if (!token || !activeTokens.has(token)) {
+          if (!token) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ success: false, error: 'Token login tidak ditemukan' }));
+            return;
+          }
+
+          const authCheck = verifyAuthToken(token);
+          if (!authCheck.valid) {
             res.writeHead(400, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({ success: false, error: 'Sesi token tidak valid atau kedaluwarsa' }));
             return;
           }
 
-          const session = activeTokens.get(token)!;
+          const targetJid = authCheck.jid;
           const { verifyUserLogin, refreshLMSData } = await import('./lmsService.js');
 
-          logger.info({ jid: session.jid, username }, 'Memverifikasi kredensial dari portal web...');
-          const authCheck = await verifyUserLogin(username, password, session.jid);
+          logger.info({ jid: targetJid, username }, 'Memverifikasi kredensial dari portal web...');
+          const loginResult = await verifyUserLogin(username, password, targetJid);
 
-          if (!authCheck.success) {
+          if (!loginResult.success) {
             res.writeHead(401, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ success: false, error: authCheck.error || 'Kredensial salah' }));
+            res.end(JSON.stringify({ success: false, error: loginResult.error || 'Kredensial salah' }));
             return;
           }
 
           // Simpan kredensial terenkripsi
-          await saveUserCredentials(session.jid, username, password);
+          await saveUserCredentials(targetJid, username, password);
 
           // Pemicu sync data awal di background
-          refreshLMSData(session.jid).catch((err) => {
-            logger.warn({ err, jid: session.jid }, 'Sync awal gagal saat login via web:');
+          refreshLMSData(targetJid).catch((err) => {
+            logger.warn({ err, jid: targetJid }, 'Sync awal gagal saat login via web:');
           });
-
-          // Hapus token sekali pakai
-          activeTokens.delete(token);
 
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ success: true, message: 'Berhasil menghubungkan akun' }));
