@@ -1,0 +1,54 @@
+[
+  {
+    "error": false,
+    "data": {
+      "events": [
+        {
+          "id": 9102,
+          "name": "Laporan Kelompok Sprint 2 is due",
+          "activityname": "Laporan Kelompok Sprint 2",
+          "modulename": "assign",
+          "eventtype": "due",
+          "timesort": 1791561540,
+          "timestart": 1791561540,
+          "overdue": false,
+          "url": "https://lms.primakara.ac.id/mod/assign/view.php?id=4411",
+          "course": { "id": 321, "fullname": "Rekayasa Perangkat Lunak - A", "shortname": "RPL-A" },
+          "action": { "name": "Add submission", "url": "https://lms.primakara.ac.id/mod/assign/view.php?id=4411&action=editsubmission", "actionable": true }
+        },
+        {
+          "id": 9100,
+          "name": "Kuis 3 opens",
+          "activityname": "Kuis 3",
+          "modulename": "quiz",
+          "eventtype": "open",
+          "timesort": 1791475140,
+          "course": { "id": 322, "fullname": "Basis Data - B", "shortname": "BD-B" },
+          "action": { "name": "Attempt quiz now", "actionable": false }
+        },
+        {
+          "id": 9101,
+          "name": "Kuis 3 closes",
+          "activityname": "Kuis 3",
+          "modulename": "quiz",
+          "eventtype": "close",
+          "timesort": 1791475140,
+          "url": "https://lms.primakara.ac.id/mod/quiz/view.php?id=4410",
+          "course": { "id": 322, "fullname": "Basis Data - B", "shortname": "BD-B" },
+          "action": { "name": "Attempt quiz now", "actionable": false }
+        },
+        {
+          "id": 9103,
+          "name": "Penilaian tugas is due",
+          "activityname": "Penilaian tugas",
+          "modulename": "assign",
+          "eventtype": "gradingdue",
+          "timesort": 1791600000,
+          "course": { "id": 321, "fullname": "Rekayasa Perangkat Lunak - A" }
+        }
+      ],
+      "firstid": 9100,
+      "lastid": 9103
+    }
+  }
+]

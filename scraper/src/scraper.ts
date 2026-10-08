@@ -13,6 +13,7 @@ import type {
   LMSData,
   ScraperOptions,
 } from "./types.js";
+import { mapMoodleActionEvents, startOfTodayWitaSeconds, type MoodleActionEvent } from "./moodleEvents.js";
 
 export * from "./types.js";
 
@@ -311,13 +312,75 @@ export async function scrapeKelas(page: Page): Promise<KelasInfo[]> {
   return kelas;
 }
 
-/**
- * Scrape status pending assignments.
- */
-export async function scrapePendingAssignments(page: Page): Promise<AssignmentInfo[] | string> {
-  console.log("[TUGAS] Mengambil data pending assignments...");
+const TUGAS_API_FUNCTION = "core_calendar_get_action_events_by_timesort";
+const TUGAS_API_LIMIT = 50; // batas maksimum limitnum di Moodle
 
-  const result = await page.evaluate(() => {
+/**
+ * Ambil tugas pending via web service AJAX bawaan Moodle
+ * (`core_calendar_get_action_events_by_timesort`, sama seperti block Timeline).
+ * Dipanggil dari dalam halaman yang sudah login supaya cookie session & sesskey ikut.
+ * Mengembalikan null jika API tidak tersedia / gagal, supaya bisa fallback ke scrape DOM.
+ */
+async function fetchAssignmentsViaApi(page: Page): Promise<AssignmentInfo[] | null> {
+  const timesortfrom = startOfTodayWitaSeconds();
+
+  const response = await page.evaluate(
+    async (lmsUrl: string, fnName: string, from: number, limit: number) => {
+      const M = (window as unknown as { M?: { cfg?: { sesskey?: string; wwwroot?: string } } }).M;
+      const sesskey = M?.cfg?.sesskey;
+      if (!sesskey) {
+        return { ok: false as const, error: "sesskey (M.cfg.sesskey) tidak ditemukan di halaman" };
+      }
+      const root = M?.cfg?.wwwroot || lmsUrl;
+
+      try {
+        const res = await fetch(
+          `${root}/lib/ajax/service.php?sesskey=${encodeURIComponent(sesskey)}&info=${fnName}`,
+          {
+            method: "POST",
+            credentials: "same-origin",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify([
+              { index: 0, methodname: fnName, args: { timesortfrom: from, limitnum: limit } },
+            ]),
+          }
+        );
+        if (!res.ok) {
+          return { ok: false as const, error: `HTTP ${res.status}` };
+        }
+        const json = await res.json();
+        const first = Array.isArray(json) ? json[0] : json;
+        if (!first || first.error) {
+          const msg = first?.exception?.message || first?.exception?.errorcode || "respon error tanpa pesan";
+          return { ok: false as const, error: String(msg) };
+        }
+        return { ok: true as const, events: (first.data?.events || []) as MoodleActionEvent[] };
+      } catch (err) {
+        return { ok: false as const, error: err instanceof Error ? err.message : String(err) };
+      }
+    },
+    LMS_URL,
+    TUGAS_API_FUNCTION,
+    timesortfrom,
+    TUGAS_API_LIMIT
+  );
+
+  if (!response.ok) {
+    console.warn(`[TUGAS] API Moodle gagal: ${response.error}`);
+    return null;
+  }
+
+  const assignments = mapMoodleActionEvents(response.events);
+  console.log(`[TUGAS] API Moodle mengembalikan ${response.events.length} event, ${assignments.length} dipakai sebagai tugas.`);
+  return assignments;
+}
+
+/**
+ * Fallback lama: scrape block "pending assignments" dari DOM dashboard.
+ * Selector Primakara bisa berubah, jadi dipakai hanya jika API Moodle gagal.
+ */
+async function scrapeAssignmentsFromDom(page: Page): Promise<AssignmentInfo[] | string> {
+  return await page.evaluate(() => {
     const allBlocks = document.querySelectorAll('.block, [data-block], aside .card, .card');
 
     for (const block of allBlocks) {
@@ -331,20 +394,26 @@ export async function scrapePendingAssignments(page: Page): Promise<AssignmentIn
           return "Semua tugas sudah dikumpulkan.";
         }
 
-        const items = block.querySelectorAll('li, .event-list-item');
+        const items = block.querySelectorAll('li, .event-list-item, [data-region="event-list-item"]');
         const assignments: AssignmentInfo[] = [];
 
         items.forEach((item) => {
-          const namaEl = item.querySelector('a, .event-name');
-          const deadlineEl = item.querySelector('time, .date, .text-muted');
-          const courseEl = item.querySelector('.course-name, .dimmed');
+          const namaEl = item.querySelector('.event-name a, h6 a, a, .event-name');
+          const deadlineEl = item.querySelector('time, .date, small.text-right, .text-nowrap, .text-muted');
+          const courseEl = item.querySelector('.course-name, .coursename, .dimmed, small.mb-0, .event-name + small');
+
+          // Format Timeline Moodle: "Assignment is due · Nama Mata Kuliah"
+          let course = courseEl?.textContent?.trim() || "";
+          if (course.includes("·")) {
+            course = course.split("·").pop()?.trim() || course;
+          }
 
           const nama = namaEl?.textContent?.trim() || "";
           if (nama) {
             assignments.push({
               nama,
-              deadline: deadlineEl?.textContent?.trim() || "",
-              course: courseEl?.textContent?.trim() || "",
+              deadline: deadlineEl?.getAttribute("datetime") || deadlineEl?.textContent?.trim() || "",
+              course,
             });
           }
         });
@@ -360,6 +429,28 @@ export async function scrapePendingAssignments(page: Page): Promise<AssignmentIn
 
     return "Tidak ada data pending assignments ditemukan.";
   });
+}
+
+/**
+ * Scrape status pending assignments.
+ * Utama: API Moodle (nama, mata kuliah & deadline akurat). Fallback: scrape DOM.
+ */
+export async function scrapePendingAssignments(page: Page): Promise<AssignmentInfo[] | string> {
+  console.log("[TUGAS] Mengambil data pending assignments...");
+
+  let result: AssignmentInfo[] | string;
+  const apiResult = await fetchAssignmentsViaApi(page).catch((err) => {
+    console.warn("[TUGAS] API Moodle error:", err instanceof Error ? err.message : err);
+    return null;
+  });
+
+  if (apiResult !== null) {
+    console.log("[TUGAS] Sumber data: API Moodle (core_calendar_get_action_events_by_timesort).");
+    result = apiResult.length > 0 ? apiResult : "Tidak ada tugas pending saat ini.";
+  } else {
+    console.log("[TUGAS] Sumber data: fallback scrape DOM dashboard.");
+    result = await scrapeAssignmentsFromDom(page);
+  }
 
   console.log(`[TUGAS] ${typeof result === "string" ? result : `Ditemukan ${result.length} tugas pending.`}`);
   return result;

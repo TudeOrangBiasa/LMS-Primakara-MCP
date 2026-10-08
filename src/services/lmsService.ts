@@ -266,8 +266,8 @@ export function formatTugasMessage(data: LMSData): string {
 
     data.pendingAssignments.forEach((tugas, idx) => {
       lines.push(`${idx + 1}. *${tugas.nama}*`);
-      lines.push(`   Mata Kuliah: ${tugas.course}`);
-      lines.push(`   Tenggat: ${tugas.deadline}`);
+      lines.push(`   Mata Kuliah: ${tugas.course || '-'}`);
+      lines.push(`   Tenggat: ${tugas.deadline || '-'}`);
       lines.push('');
     });
   } else {
