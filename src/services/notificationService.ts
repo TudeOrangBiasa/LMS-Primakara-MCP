@@ -1,17 +1,14 @@
 import fs from 'fs/promises';
 import fsSync from 'fs';
 import path from 'path';
-import { fileURLToPath } from 'url';
 import type { WASocket, AnyMessageContent } from '@whiskeysockets/baileys';
 import type { AssignmentInfo, LMSData } from '../types/index.js';
 import { config } from '../config/index.js';
 import { logger } from '../utils/logger.js';
+import { STORAGE_DIR } from '../utils/paths.js';
 import { getCachedLMSData } from './lmsService.js';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const BOT_ROOT = path.resolve(__dirname, '../..');
-const TRACKER_PATH = path.resolve(BOT_ROOT, 'scraper/storage/assignment-tracker.json');
+const TRACKER_PATH = path.resolve(STORAGE_DIR, 'assignment-tracker.json');
 
 export interface TrackedAssignment {
   id: string;
@@ -125,7 +122,6 @@ export function getDeadlineDate(a: AssignmentInfo): Date | null {
  * dimigrasi ke ID baru supaya tidak dianggap tugas baru (mencegah ping ganda).
  */
 function findTrackedAssignment(
-  tracker: TrackerData,
   knownMap: Map<string, TrackedAssignment>,
   a: AssignmentInfo
 ): { tracked: TrackedAssignment | undefined; migrated: boolean } {
@@ -142,8 +138,6 @@ function findTrackedAssignment(
   legacy.course = a.course;
   legacy.deadline = a.deadline;
   knownMap.set(id, legacy);
-  // Pastikan tidak ada duplikat entry di array tracker
-  tracker.knownAssignments = tracker.knownAssignments.filter((t) => t === legacy || t.id !== id);
   return { tracked: legacy, migrated: true };
 }
 
@@ -229,7 +223,7 @@ export async function checkAndNotifyNewAssignments(
 
   for (const a of assignments) {
     const id = generateAssignmentId(a.course, a.nama);
-    const { tracked: existing, migrated } = findTrackedAssignment(tracker, knownMap, a);
+    const { tracked: existing, migrated } = findTrackedAssignment(knownMap, a);
     if (migrated) migratedAny = true;
     if (!existing) {
       newAssignments.push(a);
@@ -296,7 +290,7 @@ export async function checkAndNotifyDeadlineH1(
 
   for (const a of assignments) {
     const id = generateAssignmentId(a.course, a.nama);
-    const found = findTrackedAssignment(tracker, knownMap, a);
+    const found = findTrackedAssignment(knownMap, a);
     let tracked = found.tracked;
     if (found.migrated) updated = true;
 

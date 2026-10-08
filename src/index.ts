@@ -4,7 +4,7 @@ import makeWASocket, {
   fetchLatestBaileysVersion,
   type ConnectionState,
 } from '@whiskeysockets/baileys';
-import { Boom } from '@hapi/boom';
+import type { Boom } from '@hapi/boom';
 import pino from 'pino';
 import qrcode from 'qrcode-terminal';
 import { config } from './config/index.js';
@@ -33,7 +33,6 @@ async function startBot(): Promise<void> {
     logger: baileysLogger as any,
   });
 
-  // Pairing Code Support
   if (config.authMode === 'pairing' && !sock.authState.creds.registered && config.pairingPhoneNumber) {
     setTimeout(async () => {
       try {

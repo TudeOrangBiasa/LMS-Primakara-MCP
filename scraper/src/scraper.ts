@@ -43,6 +43,7 @@ if (fsSync.existsSync(SCRAPER_ENV)) {
 }
 
 const LMS_URL = process.env.LMS_URL || "https://lms.primakara.ac.id";
+const LMS_HOST = new URL(LMS_URL).host;
 const LMS_USERNAME = process.env.LMS_USERNAME || "";
 const LMS_PASSWORD = process.env.LMS_PASSWORD || "";
 
@@ -52,7 +53,7 @@ const LMS_PASSWORD = process.env.LMS_PASSWORD || "";
  */
 async function isLoggedIn(page: Page): Promise<boolean> {
   const url = page.url();
-  if (!url.includes("lms.primakara.ac.id") || url.includes("/login/")) {
+  if (!url.includes(LMS_HOST) || url.includes("/login/")) {
     return false;
   }
 
@@ -131,7 +132,7 @@ async function loginViaSSO(
 
   let currentUrl = page.url();
 
-  if (currentUrl.includes("lms.primakara.ac.id")) {
+  if (currentUrl.includes(LMS_HOST)) {
     const ssoLink = await page.$(
       'a[href*="auth/oidc"], a[href*="oauth2"], .potentialidp a, a[title*="SSO"], .login-identityproviders a, a[href*="auth/sso"]'
     );
@@ -178,7 +179,7 @@ async function loginViaSSO(
     while (retries < 6 && !currentUrl.includes("/my/")) {
       await new Promise((r) => setTimeout(r, 1500));
       currentUrl = page.url();
-      if (currentUrl.includes("/my/") || currentUrl.includes("lms.primakara.ac.id")) break;
+      if (currentUrl.includes("/my/") || currentUrl.includes(LMS_HOST)) break;
       retries++;
     }
   }
@@ -592,7 +593,6 @@ async function withLoggedInPage<T>(
       }
     }
 
-    // Jika belum login, jalankan flow login SSO
     if (!loggedIn) {
       await loginViaSSO(page, username, password);
       if (useSessionCache) {
@@ -648,7 +648,6 @@ export async function scrapeLMS(options: ScraperOptions = {}): Promise<LMSData> 
   const cacheFile = options.cacheFile || path.resolve(storageDir, "lms-latest.json");
 
   return await withLoggedInPage(options, async (page) => {
-    // Ekstraksi data
     const [profile, kelas, pendingAssignments, calendar] = await Promise.all([
       scrapeProfile(page, options.username || LMS_USERNAME),
       scrapeKelas(page),
@@ -664,7 +663,6 @@ export async function scrapeLMS(options: ScraperOptions = {}): Promise<LMSData> 
       calendar,
     };
 
-    // Simpan hasil scraping ke data cache
     if (saveDataCache) {
       try {
         await writeJsonFile(cacheFile, result);

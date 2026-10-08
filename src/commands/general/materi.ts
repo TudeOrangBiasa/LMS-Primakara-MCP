@@ -2,6 +2,7 @@ import fs from 'fs/promises';
 import type { Command, CommandContext, MateriItem } from '../../types/index.js';
 import { config } from '../../config/index.js';
 import { isAdmin } from '../../utils/adminAuth.js';
+import { formatWita } from '../../utils/time.js';
 import {
   getCachedMateriData,
   syncAndNotifyMateri,
@@ -138,7 +139,7 @@ export const materiCommand: Command = {
       lines.push('--------------------------------');
       lines.push(`Ketik *${config.prefix}materi kirim <nomor>* untuk menerima file-nya di chat ini.`);
     }
-    lines.push(`Terakhir diperbarui: ${new Date(data.scrapedAt).toLocaleString('id-ID', { timeZone: 'Asia/Makassar' })} WITA`);
+    lines.push(`Terakhir diperbarui: ${formatWita(data.scrapedAt)}`);
     await ctx.reply(lines.join('\n'));
   },
 };

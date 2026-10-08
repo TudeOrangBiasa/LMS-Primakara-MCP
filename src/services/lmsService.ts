@@ -1,20 +1,16 @@
 import fs from 'fs/promises';
 import fsSync from 'fs';
 import path from 'path';
-import { fileURLToPath } from 'url';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import type { LMSData } from '../types/index.js';
 import { logger } from '../utils/logger.js';
+import { formatWita } from '../utils/time.js';
+import { SCRAPER_DIR, STORAGE_DIR } from '../utils/paths.js';
 
 const execFileAsync = promisify(execFile);
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const BOT_ROOT = path.resolve(__dirname, '../..');
-
-const DEFAULT_CACHE_PATH = path.resolve(BOT_ROOT, 'scraper/storage/lms-latest.json');
-const SCRAPER_DIR = path.resolve(BOT_ROOT, 'scraper');
+const DEFAULT_CACHE_PATH = path.resolve(STORAGE_DIR, 'lms-latest.json');
 
 let scrapeRunning = false;
 
@@ -150,7 +146,7 @@ export function formatJadwalMessage(data: LMSData, filterHari?: string): string 
     }
 
     lines.push('--------------------------------');
-    lines.push(`Terakhir diperbarui: ${new Date(data.scrapedAt).toLocaleString('id-ID', { timeZone: 'Asia/Makassar' })} WITA`);
+    lines.push(`Terakhir diperbarui: ${formatWita(data.scrapedAt)}`);
     return lines.join('\n').trim();
   }
 
@@ -184,7 +180,7 @@ export function formatJadwalMessage(data: LMSData, filterHari?: string): string 
 
   lines.push('--------------------------------');
   lines.push(`Total: ${totalDitemukan} perkuliahan terdaftar.`);
-  lines.push(`Terakhir diperbarui: ${new Date(data.scrapedAt).toLocaleString('id-ID', { timeZone: 'Asia/Makassar' })} WITA`);
+  lines.push(`Terakhir diperbarui: ${formatWita(data.scrapedAt)}`);
   return lines.join('\n').trim();
 }
 
@@ -214,6 +210,6 @@ export function formatTugasMessage(data: LMSData): string {
   }
 
   lines.push('--------------------------------');
-  lines.push(`Terakhir diperbarui: ${new Date(data.scrapedAt).toLocaleString('id-ID', { timeZone: 'Asia/Makassar' })} WITA`);
+  lines.push(`Terakhir diperbarui: ${formatWita(data.scrapedAt)}`);
   return lines.join('\n').trim();
 }

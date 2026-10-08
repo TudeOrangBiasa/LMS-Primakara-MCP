@@ -1,13 +1,13 @@
 import fs from 'fs/promises';
 import fsSync from 'fs';
 import path from 'path';
-import { fileURLToPath } from 'url';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import type { WASocket, AnyMessageContent } from '@whiskeysockets/baileys';
 import type { MateriData, MateriDownloadResult, MateriItem } from '../types/index.js';
 import { config } from '../config/index.js';
 import { logger } from '../utils/logger.js';
+import { SCRAPER_DIR, STORAGE_DIR } from '../utils/paths.js';
 import { sendNotification } from './notificationService.js';
 import {
   buildMateriOutgoing,
@@ -19,11 +19,6 @@ import {
 
 const execFileAsync = promisify(execFile);
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const BOT_ROOT = path.resolve(__dirname, '../..');
-const SCRAPER_DIR = path.resolve(BOT_ROOT, 'scraper');
-const STORAGE_DIR = path.resolve(SCRAPER_DIR, 'storage');
 
 const MATERI_DATA_PATH = path.resolve(STORAGE_DIR, 'materi-latest.json');
 const MATERI_TRACKER_PATH = path.resolve(STORAGE_DIR, 'materi-tracker.json');
