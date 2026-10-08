@@ -20,7 +20,7 @@ export const menuCommand: Command = {
       '  Melihat jadwal hari tertentu (contoh: .jadwal senin).',
       '',
       `*${config.prefix}tugas*`,
-      '  Melihat daftar tugas pending dari portal LMS.',
+      '  Melihat daftar tugas pending dari portal LMS (ada pengingat deadline otomatis).',
       '',
       ...(config.materiEnabled
         ? [
@@ -29,6 +29,9 @@ export const menuCommand: Command = {
             '',
             `*${config.prefix}materi kirim <nomor>*`,
             '  Mengirim file materi dari daftar terakhir.',
+            '',
+            `*${config.prefix}cari <kata kunci>*`,
+            '  Mencari materi di semua mata kuliah (lalu .cari kirim <nomor>).',
             '',
           ]
         : []),
