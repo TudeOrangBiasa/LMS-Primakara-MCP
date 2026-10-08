@@ -1,5 +1,4 @@
 import type { Command, CommandContext } from '../../types/index.js';
-import { isAdmin } from '../../utils/adminAuth.js';
 import { refreshLMSData } from '../../services/lmsService.js';
 import { checkAllAssignmentAlerts } from '../../services/notificationService.js';
 

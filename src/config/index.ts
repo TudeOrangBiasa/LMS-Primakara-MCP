@@ -10,7 +10,6 @@ export interface AppConfig {
   authMode: 'qr' | 'pairing';
   pairingPhoneNumber?: string;
   adminNumbers: string[];
-  allowedGroupId?: string;
   allowedGroupIds: string[];
   autoUpdateHours: number;
   materiEnabled: boolean;
@@ -44,7 +43,6 @@ export const config: AppConfig = {
   authMode: (process.env.AUTH_MODE as 'qr' | 'pairing') || 'qr',
   pairingPhoneNumber: process.env.PAIRING_PHONE_NUMBER || undefined,
   adminNumbers: parseAdminNumbers(process.env.ADMIN_NUMBERS),
-  allowedGroupId: parsedGroupIds[0] || undefined,
   allowedGroupIds: parsedGroupIds,
   autoUpdateHours: Math.max(1, Number(process.env.AUTO_UPDATE_HOURS) || 12),
   // Fitur materi (default nonaktif)

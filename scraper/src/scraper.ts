@@ -534,42 +534,6 @@ export async function scrapeProfile(page: Page, fallbackNim?: string): Promise<U
   return profile;
 }
 
-/**
- * Validasi login user ke LMS via SSO Primakara (cepat tanpa scraping konten).
- */
-
-export async function validateCredentials(
-  username: string,
-  password: string,
-  sessionFile?: string
-): Promise<boolean> {
-  const browser = await puppeteer.launch({
-    headless: true,
-    args: ["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage"],
-  });
-
-  try {
-    const page = await browser.newPage();
-    await setupPageOptimizations(page);
-    await page.setViewport({ width: 1280, height: 900 });
-    await page.setUserAgent(
-      "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-    );
-
-    await loginViaSSO(page, username, password);
-
-    if (sessionFile) {
-      await saveCookies(page, sessionFile);
-    }
-    return true;
-  } catch (err) {
-    console.error("[VALIDATE] Login gagal:", err instanceof Error ? err.message : err);
-    return false;
-  } finally {
-    await browser.close().catch(() => {});
-  }
-}
-
 const DEFAULT_USER_AGENT =
   "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
 
@@ -774,102 +738,54 @@ export async function downloadMateriLMS(
   return result;
 }
 
-// Eksekusi CLI jika file dijalankan langsung
+// Eksekusi CLI jika file dijalankan langsung.
+// Kredensial hanya dibaca dari env (LMS_USERNAME/LMS_PASSWORD), tidak lewat argumen CLI.
 const isMain = process.argv[1]?.endsWith("scraper.ts") || process.argv[1]?.endsWith("scraper.js");
 if (isMain) {
   const cliArgs = process.argv.slice(2);
-  let cliUsername = "";
-  let cliPassword = "";
-  let cliSession = "";
-  let cliData = "";
-  let cliCheckOnly = false;
-  let cliMateri = false;
-  let cliMateriDownload = "";
-  let cliKnown = "";
-  let cliFilesDir = "";
-  let cliMaxPerRun: number | undefined;
-  let cliMaxMb: number | undefined;
+  const opts: MateriCliOptions = {};
+  let mode: "lms" | "materi" | "download" = "lms";
+  let fileUrl = "";
 
   for (let i = 0; i < cliArgs.length; i++) {
-    if (cliArgs[i] === "--username" && cliArgs[i + 1]) cliUsername = cliArgs[++i];
-    else if (cliArgs[i] === "--password" && cliArgs[i + 1]) cliPassword = cliArgs[++i];
-    else if (cliArgs[i] === "--session" && cliArgs[i + 1]) cliSession = cliArgs[++i];
-    else if (cliArgs[i] === "--data" && cliArgs[i + 1]) cliData = cliArgs[++i];
-    else if (cliArgs[i] === "--check-only") cliCheckOnly = true;
-    else if (cliArgs[i] === "--materi") cliMateri = true;
-    else if (cliArgs[i] === "--materi-download" && cliArgs[i + 1]) cliMateriDownload = cliArgs[++i];
-    else if (cliArgs[i] === "--known" && cliArgs[i + 1]) cliKnown = cliArgs[++i];
-    else if (cliArgs[i] === "--files-dir" && cliArgs[i + 1]) cliFilesDir = cliArgs[++i];
-    else if (cliArgs[i] === "--max-per-run" && cliArgs[i + 1]) cliMaxPerRun = Number(cliArgs[++i]);
-    else if (cliArgs[i] === "--max-mb" && cliArgs[i + 1]) cliMaxMb = Number(cliArgs[++i]);
+    const arg = cliArgs[i];
+    const next = cliArgs[i + 1];
+    if (arg === "--materi") mode = "materi";
+    else if (arg === "--materi-download" && next) {
+      mode = "download";
+      fileUrl = cliArgs[++i];
+    }
+    else if (arg === "--session" && next) opts.sessionFile = cliArgs[++i];
+    else if (arg === "--data" && next) opts.dataFile = cliArgs[++i];
+    else if (arg === "--known" && next) opts.trackerFile = cliArgs[++i];
+    else if (arg === "--files-dir" && next) opts.filesDir = cliArgs[++i];
+    else if (arg === "--max-per-run" && next) opts.maxPerRun = Number(cliArgs[++i]);
+    else if (arg === "--max-mb" && next) opts.maxMb = Number(cliArgs[++i]);
   }
-
-  const targetUser = cliUsername || LMS_USERNAME;
-  const targetPass = cliPassword || LMS_PASSWORD;
+  if (!Number.isFinite(opts.maxPerRun)) delete opts.maxPerRun;
+  if (!Number.isFinite(opts.maxMb)) delete opts.maxMb;
 
   console.log("=== LMS Primakara Scraper ===");
   console.log(`Target: ${LMS_URL}`);
-  console.log(`User: ${targetUser ? targetUser.replace(/(?<=.{3}).(?=.*@)/g, '*') : '(kosong)'}\n`);
+  console.log(`User: ${LMS_USERNAME ? LMS_USERNAME.replace(/(?<=.{3}).(?=.*@)/g, "*") : "(kosong)"}\n`);
 
-  const materiOptions: MateriCliOptions = {
-    username: targetUser,
-    password: targetPass,
-    sessionFile: cliSession || undefined,
-    dataFile: cliData || undefined,
-    trackerFile: cliKnown || undefined,
-    filesDir: cliFilesDir || undefined,
-    maxPerRun: Number.isFinite(cliMaxPerRun) ? cliMaxPerRun : undefined,
-    maxMb: Number.isFinite(cliMaxMb) ? cliMaxMb : undefined,
-  };
+  const job: Promise<boolean> =
+    mode === "download"
+      ? downloadMateriLMS({ ...opts, fileUrl }).then((r) => r.status !== "failed")
+      : mode === "materi"
+        ? scrapeMateriLMS(opts).then((data) => {
+            console.log(`\n=== HASIL MATERI ===\n${data.courses.length} course, ${data.items.length} materi.`);
+            return true;
+          })
+        : scrapeLMS({ sessionFile: opts.sessionFile, cacheFile: opts.dataFile }).then((data) => {
+            console.log(`\n=== HASIL SCRAPING ===\nBerhasil mengambil ${data.kelas.length} kelas.`);
+            return true;
+          });
 
-  if (cliMateriDownload) {
-    downloadMateriLMS({ ...materiOptions, fileUrl: cliMateriDownload })
-      .then((result) => process.exit(result.status === "failed" ? 1 : 0))
-      .catch((err) => {
-        console.error("Fatal Error:", err instanceof Error ? err.message : err);
-        process.exit(1);
-      });
-  } else if (cliMateri) {
-    scrapeMateriLMS(materiOptions)
-      .then((data) => {
-        console.log(`\n=== HASIL MATERI ===\n${data.courses.length} course, ${data.items.length} materi.`);
-        process.exit(0);
-      })
-      .catch((err) => {
-        console.error("Fatal Error:", err instanceof Error ? err.message : err);
-        process.exit(1);
-      });
-  } else if (cliCheckOnly) {
-    validateCredentials(targetUser, targetPass, cliSession || undefined)
-      .then((isValid) => {
-        if (isValid) {
-          console.log("[RESULT] AUTH_SUCCESS");
-          process.exit(0);
-        } else {
-          console.log("[RESULT] AUTH_FAILED");
-          process.exit(1);
-        }
-      })
-      .catch((err) => {
-        console.error("Fatal Error:", err instanceof Error ? err.message : err);
-        process.exit(1);
-      });
-  } else {
-    scrapeLMS({
-      username: targetUser,
-      password: targetPass,
-      sessionFile: cliSession || undefined,
-      cacheFile: cliData || undefined,
-    })
-      .then((data) => {
-        console.log("\n=== HASIL SCRAPING ===\n");
-        console.log(`Berhasil mengambil ${data.kelas.length} kelas.`);
-        process.exit(0);
-      })
-      .catch((error) => {
-        console.error("Fatal Error:", error instanceof Error ? error.message : error);
-        process.exit(1);
-      });
-  }
+  job
+    .then((ok) => process.exit(ok ? 0 : 1))
+    .catch((err) => {
+      console.error("Fatal Error:", err instanceof Error ? err.message : err);
+      process.exit(1);
+    });
 }
-
