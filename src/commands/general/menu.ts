@@ -22,6 +22,16 @@ export const menuCommand: Command = {
       `*${config.prefix}tugas*`,
       '  Melihat daftar tugas pending dari portal LMS.',
       '',
+      ...(config.materiEnabled
+        ? [
+            `*${config.prefix}materi [nama matkul]*`,
+            '  Melihat daftar materi kuliah (file, link, lampiran tugas).',
+            '',
+            `*${config.prefix}materi kirim <nomor>*`,
+            '  Mengirim file materi dari daftar terakhir.',
+            '',
+          ]
+        : []),
       `*${config.prefix}updatelms*`,
       '  Sinkronisasi ulang data jadwal dan tugas dari LMS.',
       '',

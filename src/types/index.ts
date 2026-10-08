@@ -82,3 +82,49 @@ export interface LMSData {
   calendar: CalendarData;
 }
 
+export interface MateriCourse {
+  id: number;
+  nama: string;
+}
+
+export interface MateriItem {
+  key: string;
+  courseId: number;
+  course: string;
+  cmid: number;
+  moduleName: string;
+  section?: string;
+  modType: 'resource' | 'folder' | 'assign' | 'url';
+  type: 'file' | 'url';
+  filename?: string;
+  fileurl?: string;
+  externalUrl?: string;
+  viewUrl: string;
+  filesize?: number;
+  timemodified?: number;
+  mimetype?: string;
+  download?: {
+    status: 'ok' | 'too_large' | 'failed';
+    localPath?: string;
+    error?: string;
+  };
+}
+
+export interface MateriData {
+  scrapedAt: string;
+  baseline: boolean;
+  courseSource: 'api' | 'dom';
+  courses: MateriCourse[];
+  items: MateriItem[];
+  errors: string[];
+}
+
+export interface MateriDownloadResult {
+  status: 'ok' | 'too_large' | 'failed';
+  localPath?: string;
+  filename?: string;
+  filesize?: number;
+  mimetype?: string;
+  timemodified?: number;
+  error?: string;
+}

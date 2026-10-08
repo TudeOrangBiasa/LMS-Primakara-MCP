@@ -3,6 +3,7 @@ import { config } from '../config/index.js';
 import { logger } from '../utils/logger.js';
 import { refreshLMSData } from './lmsService.js';
 import { checkAllAssignmentAlerts } from './notificationService.js';
+import { syncAndNotifyMateri } from './materiService.js';
 
 let updateTimer: NodeJS.Timeout | null = null;
 let deadlineTimer: NodeJS.Timeout | null = null;
@@ -22,6 +23,13 @@ export function startScheduler(sock?: WASocket): void {
         logger.info('Scheduler: Sinkronisasi otomatis LMS berhasil.');
         if (sock && result.data) {
           await checkAllAssignmentAlerts(sock, result.data);
+        }
+        // Fitur materi: cek materi baru setelah sinkronisasi (jika diaktifkan)
+        if (sock && config.materiEnabled) {
+          const materi = await syncAndNotifyMateri(sock);
+          if (!materi.success) {
+            logger.error({ error: materi.error }, 'Scheduler: Gagal sinkronisasi materi LMS.');
+          }
         }
       } else {
         logger.error({ error: result.error }, 'Scheduler: Gagal sinkronisasi data LMS.');

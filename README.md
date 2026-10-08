@@ -14,6 +14,7 @@ Bot WhatsApp khusus asisten akademik LMS Primakara (Jadwal kuliah, Tugas pending
 - **Auto-Ping Tugas Baru**: Otomatis mengirim pesan saat ada tugas baru di portal LMS.
 - **Auto-Ping H-1 Deadline**: Pengingat otomatis saat tugas mendekati batas waktu (< 24 jam) yang belum dikumpulkan.
 - **Update Manual**: `.updatelms` (khusus admin).
+- **Materi Kuliah (opsional, `MATERI_ENABLED=true`)**: materi/lampiran tugas baru dari LMS otomatis dikirim ke grup ter-ACC sebagai dokumen WA (maks `MATERI_MAX_MB`), link eksternal dikirim sebagai link. Perintah: `.materi`, `.materi <nama matkul>`, `.materi kirim <nomor>`, `.materi sync` (admin). Run pertama hanya membuat baseline (tidak mengirim apa pun).
 
 ---
 

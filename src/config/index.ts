@@ -13,6 +13,10 @@ export interface AppConfig {
   allowedGroupId?: string;
   allowedGroupIds: string[];
   autoUpdateHours: number;
+  materiEnabled: boolean;
+  materiMaxMb: number;
+  materiMaxPerRun: number;
+  materiSendDelayMs: number;
 }
 
 const parseAdminNumbers = (raw: string | undefined): string[] => {
@@ -43,5 +47,10 @@ export const config: AppConfig = {
   allowedGroupId: parsedGroupIds[0] || undefined,
   allowedGroupIds: parsedGroupIds,
   autoUpdateHours: Math.max(1, Number(process.env.AUTO_UPDATE_HOURS) || 12),
+  // Fitur materi (default nonaktif)
+  materiEnabled: (process.env.MATERI_ENABLED || '').toLowerCase() === 'true',
+  materiMaxMb: Math.max(1, Number(process.env.MATERI_MAX_MB) || 50),
+  materiMaxPerRun: Math.max(1, Number(process.env.MATERI_MAX_PER_RUN) || 10),
+  materiSendDelayMs: Math.max(0, Number(process.env.MATERI_SEND_DELAY_MS ?? 3000) || 0),
 };
 

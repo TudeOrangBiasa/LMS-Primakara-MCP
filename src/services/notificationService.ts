@@ -2,7 +2,7 @@ import fs from 'fs/promises';
 import fsSync from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import type { WASocket } from '@whiskeysockets/baileys';
+import type { WASocket, AnyMessageContent } from '@whiskeysockets/baileys';
 import type { AssignmentInfo, LMSData } from '../types/index.js';
 import { config } from '../config/index.js';
 import { logger } from '../utils/logger.js';
@@ -173,9 +173,9 @@ export async function saveTracker(data: TrackerData): Promise<void> {
 }
 
 /**
- * Mengirim pesan ke target grup yang diizinkan atau admin.
+ * Target notifikasi: grup yang di-ACC di ALLOWED_GROUP_ID, fallback ke nomor admin.
  */
-async function sendNotification(sock: WASocket, message: string): Promise<void> {
+export function getNotificationTargets(): string[] {
   // Hanya kirim ke grup yang di-ACC di ALLOWED_GROUP_ID
   const targets: string[] = [...config.allowedGroupIds];
 
@@ -185,15 +185,25 @@ async function sendNotification(sock: WASocket, message: string): Promise<void> 
       targets.push(`${num}@s.whatsapp.net`);
     }
   }
+  return targets;
+}
+
+/**
+ * Mengirim pesan (teks atau konten lain, misal dokumen) ke target grup yang diizinkan atau admin.
+ */
+export async function sendNotification(sock: WASocket, message: string | AnyMessageContent): Promise<void> {
+  const targets = getNotificationTargets();
 
   if (targets.length === 0) {
     logger.warn('Tidak ada grup ter-ACC untuk notifikasi (ALLOWED_GROUP_ID kosong). Notifikasi tidak dikirim.');
     return;
   }
 
+  const content: AnyMessageContent = typeof message === 'string' ? { text: message } : message;
+
   for (const target of targets) {
     try {
-      await sock.sendMessage(target, { text: message });
+      await sock.sendMessage(target, content);
       logger.info({ target }, 'Notifikasi tugas berhasil dikirim');
     } catch (err) {
       logger.error({ err, target }, 'Gagal mengirim notifikasi tugas');
