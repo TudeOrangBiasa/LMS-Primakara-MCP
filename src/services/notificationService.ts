@@ -6,6 +6,8 @@ import type { AssignmentInfo, LMSData } from '../types/index.js';
 import { config } from '../config/index.js';
 import { logger } from '../utils/logger.js';
 import { STORAGE_DIR } from '../utils/paths.js';
+import { writeJsonAtomic } from '../utils/fsUtils.js';
+import { createSerialQueue } from '../utils/serial.js';
 import { getCachedLMSData } from './lmsService.js';
 
 const TRACKER_PATH = path.resolve(STORAGE_DIR, 'assignment-tracker.json');
@@ -156,11 +158,7 @@ export async function loadTracker(): Promise<TrackerData> {
 
 export async function saveTracker(data: TrackerData): Promise<void> {
   try {
-    const dir = path.dirname(TRACKER_PATH);
-    if (!fsSync.existsSync(dir)) {
-      await fs.mkdir(dir, { recursive: true });
-    }
-    await fs.writeFile(TRACKER_PATH, JSON.stringify(data, null, 2), 'utf-8');
+    await writeJsonAtomic(TRACKER_PATH, data);
   } catch (err) {
     logger.error(err, 'Gagal menyimpan assignment-tracker.json:');
   }
@@ -355,7 +353,18 @@ export async function checkAndNotifyDeadlineH1(
 /**
  * Memeriksa seluruh alert tugas (tugas baru & H-1 deadline) berdasarkan data LMS cache.
  */
-export async function checkAllAssignmentAlerts(
+// Cek alert dipanggil dari scheduler per jam, setelah sync, dan .updatelms; dijalankan
+// berurutan supaya tracker tidak ditulis bersamaan (bisa memicu ping ganda).
+const alertQueue = createSerialQueue();
+
+export function checkAllAssignmentAlerts(
+  sock: WASocket,
+  data?: LMSData
+): Promise<{ newCount: number; h1Count: number }> {
+  return alertQueue(() => runAssignmentAlerts(sock, data));
+}
+
+async function runAssignmentAlerts(
   sock: WASocket,
   data?: LMSData
 ): Promise<{ newCount: number; h1Count: number }> {

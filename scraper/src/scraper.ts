@@ -73,9 +73,7 @@ async function isLoggedIn(page: Page): Promise<boolean> {
  */
 async function saveCookies(page: Page, filePath: string): Promise<void> {
   try {
-    const cookies = await page.cookies();
-    await fs.mkdir(path.dirname(filePath), { recursive: true });
-    await fs.writeFile(filePath, JSON.stringify(cookies, null, 2), "utf-8");
+    await writeJsonFile(filePath, await page.cookies());
   } catch (err) {
     console.warn("[SESSION] Gagal menyimpan cookies:", err instanceof Error ? err.message : err);
   }
@@ -632,9 +630,12 @@ async function withLoggedInPage<T>(
   }
 }
 
+/** Tulis JSON atomik (file sementara + rename) supaya cache tidak korup jika proses mati. */
 async function writeJsonFile(filePath: string, data: unknown): Promise<void> {
   await fs.mkdir(path.dirname(filePath), { recursive: true });
-  await fs.writeFile(filePath, JSON.stringify(data, null, 2), "utf-8");
+  const tmp = `${filePath}.${process.pid}.tmp`;
+  await fs.writeFile(tmp, JSON.stringify(data, null, 2), "utf-8");
+  await fs.rename(tmp, filePath);
 }
 
 /**

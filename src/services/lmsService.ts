@@ -1,14 +1,11 @@
 import fs from 'fs/promises';
 import fsSync from 'fs';
 import path from 'path';
-import { execFile } from 'child_process';
-import { promisify } from 'util';
 import type { LMSData } from '../types/index.js';
 import { logger } from '../utils/logger.js';
 import { formatWita } from '../utils/time.js';
-import { SCRAPER_DIR, STORAGE_DIR } from '../utils/paths.js';
-
-const execFileAsync = promisify(execFile);
+import { STORAGE_DIR } from '../utils/paths.js';
+import { runScraper } from './scraperRunner.js';
 
 const DEFAULT_CACHE_PATH = path.resolve(STORAGE_DIR, 'lms-latest.json');
 
@@ -44,10 +41,7 @@ export async function refreshLMSData(): Promise<{ success: boolean; data?: LMSDa
   logger.info('Menjalankan sinkronisasi data LMS...');
 
   try {
-    await execFileAsync('npx', ['tsx', 'src/scraper.ts'], {
-      cwd: SCRAPER_DIR,
-      timeout: 180000,
-    });
+    await runScraper([], 180000);
 
     const data = await getCachedLMSData();
     if (!data) {
@@ -58,7 +52,7 @@ export async function refreshLMSData(): Promise<{ success: boolean; data?: LMSDa
     return { success: true, data };
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : String(err);
-    logger.error({ err }, 'Gagal menjalankan scraper LMS:');
+    logger.error({ err: errMsg }, 'Gagal menjalankan scraper LMS:');
     return { success: false, error: errMsg };
   } finally {
     scrapeRunning = false;

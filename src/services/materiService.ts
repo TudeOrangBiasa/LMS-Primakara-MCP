@@ -1,13 +1,13 @@
 import fs from 'fs/promises';
 import fsSync from 'fs';
 import path from 'path';
-import { execFile } from 'child_process';
-import { promisify } from 'util';
 import type { WASocket, AnyMessageContent } from '@whiskeysockets/baileys';
 import type { MateriData, MateriDownloadResult, MateriItem } from '../types/index.js';
 import { config } from '../config/index.js';
 import { logger } from '../utils/logger.js';
-import { SCRAPER_DIR, STORAGE_DIR } from '../utils/paths.js';
+import { STORAGE_DIR } from '../utils/paths.js';
+import { writeJsonAtomic } from '../utils/fsUtils.js';
+import { runScraper } from './scraperRunner.js';
 import { sendNotification } from './notificationService.js';
 import {
   buildMateriOutgoing,
@@ -16,8 +16,6 @@ import {
   type MateriOutgoing,
   type MateriTracker,
 } from './materiDiff.js';
-
-const execFileAsync = promisify(execFile);
 
 
 const MATERI_DATA_PATH = path.resolve(STORAGE_DIR, 'materi-latest.json');
@@ -64,8 +62,7 @@ async function loadMateriTracker(): Promise<MateriTracker | null> {
 }
 
 async function saveMateriTracker(tracker: MateriTracker): Promise<void> {
-  await fs.mkdir(path.dirname(MATERI_TRACKER_PATH), { recursive: true });
-  await fs.writeFile(MATERI_TRACKER_PATH, JSON.stringify(tracker, null, 2), 'utf-8');
+  await writeJsonAtomic(MATERI_TRACKER_PATH, tracker);
 }
 
 function toMessageContent(out: MateriOutgoing): AnyMessageContent {
@@ -85,8 +82,6 @@ function toMessageContent(out: MateriOutgoing): AnyMessageContent {
  */
 async function runMateriScraper(): Promise<MateriData> {
   const args = [
-    'tsx',
-    'src/scraper.ts',
     '--materi',
     '--data',
     MATERI_DATA_PATH,
@@ -99,7 +94,7 @@ async function runMateriScraper(): Promise<MateriData> {
     '--max-mb',
     String(config.materiMaxMb),
   ];
-  await execFileAsync('npx', args, { cwd: SCRAPER_DIR, timeout: MATERI_SCRAPE_TIMEOUT_MS, maxBuffer: 10 * 1024 * 1024 });
+  await runScraper(args, MATERI_SCRAPE_TIMEOUT_MS);
   const data = await getCachedMateriData();
   if (!data) throw new Error('Scraper materi selesai tetapi file data tidak ditemukan.');
   return data;
@@ -174,8 +169,6 @@ export async function downloadMateriItem(item: MateriItem): Promise<MateriItem> 
   try {
     await fs.rm(MATERI_ONDEMAND_DIR, { recursive: true, force: true }).catch(() => {});
     const args = [
-      'tsx',
-      'src/scraper.ts',
       '--materi-download',
       item.fileurl,
       '--data',
@@ -186,7 +179,7 @@ export async function downloadMateriItem(item: MateriItem): Promise<MateriItem> 
       String(config.materiMaxMb),
     ];
     // Exit code 1 = gagal unduh; hasil tetap dibaca dari file JSON
-    await execFileAsync('npx', args, { cwd: SCRAPER_DIR, timeout: MATERI_DOWNLOAD_TIMEOUT_MS }).catch((err) => {
+    await runScraper(args, MATERI_DOWNLOAD_TIMEOUT_MS).catch((err) => {
       logger.warn({ err: err instanceof Error ? err.message : err }, 'Scraper unduh materi selesai dengan error');
     });
 
