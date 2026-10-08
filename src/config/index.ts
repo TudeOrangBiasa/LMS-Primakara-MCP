@@ -1,5 +1,6 @@
 import dotenv from 'dotenv';
 import path from 'path';
+import { parseReminderStages } from '../services/reminders.js';
 
 dotenv.config();
 
@@ -12,6 +13,7 @@ export interface AppConfig {
   adminNumbers: string[];
   allowedGroupIds: string[];
   autoUpdateHours: number;
+  reminderStagesHours: number[];
   materiEnabled: boolean;
   materiMaxMb: number;
   materiMaxPerRun: number;
@@ -45,6 +47,8 @@ export const config: AppConfig = {
   adminNumbers: parseAdminNumbers(process.env.ADMIN_NUMBERS),
   allowedGroupIds: parsedGroupIds,
   autoUpdateHours: Math.max(1, Number(process.env.AUTO_UPDATE_HOURS) || 12),
+  // Tahap pengingat deadline dalam jam (default 72,24 = H-3 & H-1)
+  reminderStagesHours: parseReminderStages(process.env.REMINDER_STAGES_HOURS),
   // Fitur materi (default nonaktif)
   materiEnabled: (process.env.MATERI_ENABLED || '').toLowerCase() === 'true',
   materiMaxMb: Math.max(1, Number(process.env.MATERI_MAX_MB) || 50),
