@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ==============================================================================
 # Skrip Setup VM Google Cloud untuk BotWA-LMS (Ubuntu / Debian)
-# Menginstall: Node.js 20, Git, PM2, dan dependensi Puppeteer Chromium
+# Menginstall: Node.js 22, Git, PM2, dan dependensi Puppeteer Chromium
 # ==============================================================================
 
 set -e
@@ -49,9 +49,10 @@ sudo apt-get install -y \
   libxtst6 \
   xdg-utils
 
-echo "=== [3/4] Menginstall Node.js 20 LTS (NodeSource) ==="
-if ! command -v node &> /dev/null || [[ $(node -v | cut -d'.' -f1) != "v20" && $(node -v | cut -d'.' -f1) != "v22" ]]; then
-  curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash -
+echo "=== [3/4] Menginstall Node.js 22 LTS (NodeSource) ==="
+# puppeteer 25 (scraper) membutuhkan Node >= 22.12
+if ! command -v node &> /dev/null || [[ $(node -v | cut -d'.' -f1 | tr -d v) -lt 22 ]]; then
+  curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
   sudo apt-get install -y nodejs
 fi
 

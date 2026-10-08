@@ -649,6 +649,11 @@ export async function scrapeLMS(options: ScraperOptions = {}): Promise<LMSData> 
   const cacheFile = options.cacheFile || path.resolve(storageDir, "lms-latest.json");
 
   return await withLoggedInPage(options, async (page) => {
+    // Pastikan sudah di dashboard SEBELUM scraping paralel: navigasi di tengah
+    // Promise.all akan menghancurkan context evaluate scraper lain.
+    if (!page.url().includes("/my/")) {
+      await page.goto(`${LMS_URL}/my/`, { waitUntil: "domcontentloaded", timeout: 30000 });
+    }
     const [profile, kelas, pendingAssignments, calendar] = await Promise.all([
       scrapeProfile(page, options.username || LMS_USERNAME),
       scrapeKelas(page),

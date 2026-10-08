@@ -51,7 +51,13 @@ Bot WhatsApp khusus asisten akademik LMS Primakara (Jadwal kuliah, Tugas pending
    npm run --prefix scraper build
    ```
 
-6. **Jalankan Bot**:
+6. **Jalankan Test (opsional)**:
+   ```bash
+   npm test
+   npm run --prefix scraper test
+   ```
+
+7. **Jalankan Bot**:
    - Mode Development:
      ```bash
      npm run dev
