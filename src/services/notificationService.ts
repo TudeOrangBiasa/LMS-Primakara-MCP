@@ -108,6 +108,45 @@ export function generateAssignmentId(course: string, nama: string): string {
   return `${course.trim().toLowerCase()}::${nama.trim().toLowerCase()}`;
 }
 
+/**
+ * Ambil waktu deadline tugas. Utamakan `deadlineTs` (epoch ms dari API Moodle),
+ * fallback ke parsing string deadline untuk data lama / hasil scrape DOM.
+ */
+export function getDeadlineDate(a: AssignmentInfo): Date | null {
+  if (typeof a.deadlineTs === 'number' && Number.isFinite(a.deadlineTs) && a.deadlineTs > 0) {
+    return new Date(a.deadlineTs);
+  }
+  return parseDeadline(a.deadline);
+}
+
+/**
+ * Cari tugas di tracker. Data lama tersimpan dengan course kosong (bug scraper
+ * sebelumnya), jadi jika ID baru belum ada tetapi ID lama `::nama` ada, entry lama
+ * dimigrasi ke ID baru supaya tidak dianggap tugas baru (mencegah ping ganda).
+ */
+function findTrackedAssignment(
+  tracker: TrackerData,
+  knownMap: Map<string, TrackedAssignment>,
+  a: AssignmentInfo
+): { tracked: TrackedAssignment | undefined; migrated: boolean } {
+  const id = generateAssignmentId(a.course, a.nama);
+  const existing = knownMap.get(id);
+  if (existing) return { tracked: existing, migrated: false };
+
+  const legacyId = generateAssignmentId('', a.nama);
+  const legacy = a.course.trim() ? knownMap.get(legacyId) : undefined;
+  if (!legacy) return { tracked: undefined, migrated: false };
+
+  knownMap.delete(legacyId);
+  legacy.id = id;
+  legacy.course = a.course;
+  legacy.deadline = a.deadline;
+  knownMap.set(id, legacy);
+  // Pastikan tidak ada duplikat entry di array tracker
+  tracker.knownAssignments = tracker.knownAssignments.filter((t) => t === legacy || t.id !== id);
+  return { tracked: legacy, migrated: true };
+}
+
 export async function loadTracker(): Promise<TrackerData> {
   try {
     if (!fsSync.existsSync(TRACKER_PATH)) {
@@ -176,10 +215,13 @@ export async function checkAndNotifyNewAssignments(
   const tracker = await loadTracker();
   const knownMap = new Map(tracker.knownAssignments.map((a) => [a.id, a]));
   const newAssignments: AssignmentInfo[] = [];
+  let migratedAny = false;
 
   for (const a of assignments) {
     const id = generateAssignmentId(a.course, a.nama);
-    if (!knownMap.has(id)) {
+    const { tracked: existing, migrated } = findTrackedAssignment(tracker, knownMap, a);
+    if (migrated) migratedAny = true;
+    if (!existing) {
       newAssignments.push(a);
       const tracked: TrackedAssignment = {
         id,
@@ -194,9 +236,11 @@ export async function checkAndNotifyNewAssignments(
     }
   }
 
-  if (newAssignments.length > 0) {
+  if (newAssignments.length > 0 || migratedAny) {
     await saveTracker(tracker);
+  }
 
+  if (newAssignments.length > 0) {
     const lines: string[] = [
       '*PEMBERITAHUAN TUGAS BARU LMS*',
       '--------------------------------',
@@ -206,7 +250,7 @@ export async function checkAndNotifyNewAssignments(
 
     newAssignments.forEach((a, idx) => {
       lines.push(`${idx + 1}. *${a.nama}*`);
-      lines.push(`   - Mata Kuliah: ${a.course}`);
+      lines.push(`   - Mata Kuliah: ${a.course || '-'}`);
       lines.push(`   - Tenggat: ${a.deadline || '-'}`);
       lines.push('');
     });
@@ -242,7 +286,9 @@ export async function checkAndNotifyDeadlineH1(
 
   for (const a of assignments) {
     const id = generateAssignmentId(a.course, a.nama);
-    let tracked = knownMap.get(id);
+    const found = findTrackedAssignment(tracker, knownMap, a);
+    let tracked = found.tracked;
+    if (found.migrated) updated = true;
 
     if (!tracked) {
       tracked = {
@@ -260,7 +306,7 @@ export async function checkAndNotifyDeadlineH1(
 
     if (tracked.h1Notified) continue;
 
-    const deadlineDate = parseDeadline(a.deadline);
+    const deadlineDate = getDeadlineDate(a);
     if (!deadlineDate) continue;
 
     const diffMs = deadlineDate.getTime() - now.getTime();
@@ -286,8 +332,8 @@ export async function checkAndNotifyDeadlineH1(
 
     dueAssignments.forEach(({ assignment: a, remainingHours }, idx) => {
       lines.push(`${idx + 1}. *${a.nama}*`);
-      lines.push(`   - Mata Kuliah: ${a.course}`);
-      lines.push(`   - Tenggat: ${a.deadline}`);
+      lines.push(`   - Mata Kuliah: ${a.course || '-'}`);
+      lines.push(`   - Tenggat: ${a.deadline || '-'}`);
       lines.push(`   - Sisa Waktu: ~${remainingHours} jam`);
       lines.push('');
     });

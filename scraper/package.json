@@ -9,7 +9,8 @@
     "scrape": "tsx src/scraper.ts",
     "login:browser": "tsx src/interactive_login.ts",
     "build": "tsc",
-    "start": "node dist/scraper.js"
+    "start": "node dist/scraper.js",
+    "test": "tsx --test test/*.test.ts"
   },
   "keywords": [
     "lms",

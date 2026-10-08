@@ -12,6 +12,10 @@ export interface AssignmentInfo {
   nama: string;
   deadline: string;
   course: string;
+  /** Deadline dalam epoch milidetik (ada jika diambil via API Moodle). */
+  deadlineTs?: number;
+  /** Link ke aktivitas tugas di LMS (jika tersedia). */
+  url?: string;
 }
 
 export interface CalendarEvent {
