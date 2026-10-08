@@ -1,5 +1,5 @@
 import fs from 'fs/promises';
-import type { Command, CommandContext, MateriItem } from '../../types/index.js';
+import type { Command, CommandContext } from '../../types/index.js';
 import { config } from '../../config/index.js';
 import { isAdmin } from '../../utils/adminAuth.js';
 import { formatWita } from '../../utils/time.js';
@@ -10,9 +10,43 @@ import {
   materiMessageContent,
 } from '../../services/materiService.js';
 import { buildMateriOutgoing, findCourses, materiTitle, materiTypeLabel } from '../../services/materiDiff.js';
+import { materiListings } from '../../services/materiSearch.js';
 
-/** Daftar materi terakhir yang ditampilkan per chat, dipakai oleh `.materi kirim <n>`. */
-const lastListing = new Map<string, { course: string; items: MateriItem[] }>();
+export const MATERI_DISABLED_MESSAGE = 'Fitur materi belum diaktifkan oleh admin (MATERI_ENABLED=false).';
+
+export function materiEmptyCacheMessage(): string {
+  return `Data materi belum ada. Tunggu sinkronisasi otomatis atau admin bisa menjalankan *${config.prefix}materi sync*.`;
+}
+
+/**
+ * Kirim item nomor `n` dari daftar terakhir di chat ini (hasil `.materi <matkul>` atau `.cari`).
+ */
+export async function sendListedMateri(ctx: CommandContext, rawNumber: string | undefined): Promise<void> {
+  const resolved = materiListings.resolve(ctx.remoteJid, parseInt(rawNumber || '', 10));
+  if (!resolved.ok) {
+    await ctx.reply(
+      resolved.reason === 'no_listing'
+        ? `Tampilkan daftar dulu dengan *${config.prefix}materi <nama matkul>* atau *${config.prefix}cari <kata>* (daftar berlaku 30 menit).`
+        : `Nomor tidak valid. Pilih 1-${resolved.count} dari daftar ${resolved.label}.`
+    );
+    return;
+  }
+
+  let target = resolved.item;
+  if (target.type === 'file') {
+    await ctx.reply(`Mengunduh "${materiTitle(target)}" dari LMS, mohon tunggu...`);
+    try {
+      target = await downloadMateriItem(target);
+    } catch (err) {
+      await ctx.reply(err instanceof Error ? err.message : 'Gagal mengunduh materi.');
+      return;
+    }
+  }
+
+  const out = buildMateriOutgoing(target, config.materiMaxMb, '*MATERI LMS*');
+  await ctx.reply(materiMessageContent(out));
+  if (out.kind === 'document') await fs.unlink(out.path).catch(() => {});
+}
 
 function usage(): string {
   const p = config.prefix;
@@ -22,6 +56,7 @@ function usage(): string {
     `- ${p}materi (daftar mata kuliah)`,
     `- ${p}materi <nama matkul> (daftar materi, contoh: ${p}materi basis data)`,
     `- ${p}materi kirim <nomor> (kirim file dari daftar terakhir)`,
+    `- ${p}cari <kata> (cari materi di semua mata kuliah)`,
     `- ${p}materi sync (admin: cek materi baru sekarang)`,
   ].join('\n');
 }
@@ -34,7 +69,7 @@ export const materiCommand: Command = {
   category: 'General',
   execute: async (ctx: CommandContext) => {
     if (!config.materiEnabled) {
-      await ctx.reply('Fitur materi belum diaktifkan oleh admin (MATERI_ENABLED=false).');
+      await ctx.reply(MATERI_DISABLED_MESSAGE);
       return;
     }
 
@@ -59,39 +94,14 @@ export const materiCommand: Command = {
       return;
     }
 
-    const data = await getCachedMateriData();
-    if (!data) {
-      await ctx.reply(`Data materi belum ada. Tunggu sinkronisasi otomatis atau admin bisa menjalankan *${config.prefix}materi sync*.`);
+    if (sub === 'kirim') {
+      await sendListedMateri(ctx, ctx.args[1]);
       return;
     }
 
-    if (sub === 'kirim') {
-      const n = parseInt(ctx.args[1] || '', 10);
-      const listing = lastListing.get(ctx.remoteJid);
-      if (!listing) {
-        await ctx.reply(`Tampilkan daftar materi dulu dengan *${config.prefix}materi <nama matkul>*.`);
-        return;
-      }
-      const item = Number.isFinite(n) ? listing.items[n - 1] : undefined;
-      if (!item) {
-        await ctx.reply(`Nomor tidak valid. Pilih 1-${listing.items.length} dari daftar ${listing.course}.`);
-        return;
-      }
-
-      let target = item;
-      if (item.type === 'file') {
-        await ctx.reply(`Mengunduh "${materiTitle(item)}" dari LMS, mohon tunggu...`);
-        try {
-          target = await downloadMateriItem(item);
-        } catch (err) {
-          await ctx.reply(err instanceof Error ? err.message : 'Gagal mengunduh materi.');
-          return;
-        }
-      }
-
-      const out = buildMateriOutgoing(target, config.materiMaxMb, '*MATERI LMS*');
-      await ctx.reply(materiMessageContent(out));
-      if (out.kind === 'document') await fs.unlink(out.path).catch(() => {});
+    const data = await getCachedMateriData();
+    if (!data) {
+      await ctx.reply(materiEmptyCacheMessage());
       return;
     }
 
@@ -126,7 +136,7 @@ export const materiCommand: Command = {
 
     const course = matches[0];
     const items = data.items.filter((i) => i.courseId === course.id);
-    lastListing.set(ctx.remoteJid, { course: course.nama, items });
+    materiListings.set(ctx.remoteJid, course.nama, items);
 
     const lines = [`*MATERI: ${course.nama}*`, '--------------------------------'];
     if (items.length === 0) {
