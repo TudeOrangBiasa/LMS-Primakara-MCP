@@ -2,6 +2,8 @@ import type { Command, CommandContext } from '../../types/index.js';
 import { getCachedLMSData } from '../../services/lmsService.js';
 import { config } from '../../config/index.js';
 import { formatWita } from '../../utils/time.js';
+import { isMultiUserActive } from '../../services/userAuth.js';
+import { findUser } from '../../services/userStore.js';
 
 export const statusCommand: Command = {
   name: 'status',
@@ -30,6 +32,17 @@ export const statusCommand: Command = {
       'Gunakan .tugas untuk melihat tugas pending.',
       'Gunakan .jadwal untuk melihat jadwal kuliah.',
     ];
+
+    if (isMultiUserActive()) {
+      const user = await findUser(ctx.sender);
+      lines.push('--------------------------------');
+      if (user) {
+        lines.push(`Akun Pribadi   : ${user.fullname} (${user.status === 'active' ? 'aktif' : 'perlu .login ulang'})`);
+        lines.push(`Sync Pribadi   : ${user.lastSyncAt ? formatWita(user.lastSyncAt) : '-'}`);
+      } else {
+        lines.push('Akun Pribadi   : belum terhubung (.login di chat pribadi)');
+      }
+    }
 
     await ctx.reply(lines.join('\n'));
   },

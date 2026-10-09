@@ -46,6 +46,11 @@ Bot WhatsApp khusus asisten akademik LMS Primakara (Jadwal kuliah, Tugas pending
    ```
    Lalu isi kredensial LMS dan nomor WhatsApp admin.
 
+   *Opsional: login per user* (tugas & pengingat pribadi via DM, default nonaktif). Isi
+   `MULTI_USER_ENABLED=true`, `USER_TOKEN_KEY` (`openssl rand -base64 32`), dan
+   `MULTI_USER_ALLOWED_NUMBERS`. User login sendiri lewat SSO kampus (bot tidak pernah melihat password).
+   Detail desain, keamanan, dan alur: [docs/MULTI-USER-AUTH.md](docs/MULTI-USER-AUTH.md).
+
 5. **Build TypeScript**:
    ```bash
    npm run build

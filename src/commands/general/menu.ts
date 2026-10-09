@@ -38,6 +38,16 @@ export const menuCommand: Command = {
       `*${config.prefix}updatelms*`,
       '  Sinkronisasi ulang data jadwal dan tugas dari LMS.',
       '',
+      ...(config.multiUserEnabled
+        ? [
+            `*${config.prefix}login*`,
+            '  Hubungkan akun LMS pribadi (lewat chat pribadi) untuk tugas & pengingat pribadi.',
+            '',
+            `*${config.prefix}logout*`,
+            '  Putuskan akun LMS pribadi dan hapus datamu dari bot.',
+            '',
+          ]
+        : []),
       `*${config.prefix}status*`,
       '  Melihat status data cache dan interval pembaruan.',
       '',
