@@ -29,6 +29,21 @@ export function extractMessageText(message: proto.IMessage | null | undefined): 
   ).trim();
 }
 
+/**
+ * WhatsApp kadang mengirim pengirim sebagai LID (`...@lid`). Pakai nomor HP
+ * asli (participantPn/senderPn) kalau tersedia supaya cek admin tetap cocok.
+ */
+export function resolveSenderJid(
+  key: { participant?: string | null; participantPn?: string | null; senderPn?: string | null },
+  remoteJid: string
+): string {
+  const raw = key.participant || remoteJid;
+  if (raw.endsWith('@lid')) {
+    return key.participantPn || key.senderPn || raw;
+  }
+  return raw;
+}
+
 export async function handleIncomingMessage(
   sock: WASocket,
   upsert: { messages: proto.IWebMessageInfo[]; type: string }
@@ -43,7 +58,7 @@ export async function handleIncomingMessage(
     if (!remoteJid || remoteJid === 'status@broadcast') continue;
 
     const isGroup = remoteJid.endsWith('@g.us');
-    let sender = msg.key.participant || remoteJid;
+    let sender = resolveSenderJid(msg.key, remoteJid);
     if (msg.key.fromMe) {
       sender = sock.user?.id || remoteJid;
     }
