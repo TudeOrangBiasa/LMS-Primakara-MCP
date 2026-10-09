@@ -3,9 +3,12 @@ import { config } from '../config/index.js';
 import { logger } from '../utils/logger.js';
 import { refreshLMSData } from './lmsService.js';
 import { checkAllAssignmentAlerts } from './notificationService.js';
+import { syncAndNotifyMateri } from './materiService.js';
 
 let updateTimer: NodeJS.Timeout | null = null;
 let deadlineTimer: NodeJS.Timeout | null = null;
+let startupTimer: NodeJS.Timeout | null = null;
+let syncRunning = false;
 
 export function startScheduler(sock?: WASocket): void {
   stopScheduler();
@@ -15,6 +18,11 @@ export function startScheduler(sock?: WASocket): void {
 
   // Scheduler sinkronisasi berkala (default 12 jam)
   updateTimer = setInterval(async () => {
+    if (syncRunning) {
+      logger.warn('Scheduler: Sinkronisasi sebelumnya masih berjalan, giliran ini dilewati.');
+      return;
+    }
+    syncRunning = true;
     logger.info('Scheduler: Memulai sinkronisasi otomatis LMS...');
     try {
       const result = await refreshLMSData();
@@ -23,11 +31,20 @@ export function startScheduler(sock?: WASocket): void {
         if (sock && result.data) {
           await checkAllAssignmentAlerts(sock, result.data);
         }
+        // Fitur materi: cek materi baru setelah sinkronisasi (jika diaktifkan)
+        if (sock && config.materiEnabled) {
+          const materi = await syncAndNotifyMateri(sock);
+          if (!materi.success) {
+            logger.error({ error: materi.error }, 'Scheduler: Gagal sinkronisasi materi LMS.');
+          }
+        }
       } else {
         logger.error({ error: result.error }, 'Scheduler: Gagal sinkronisasi data LMS.');
       }
     } catch (err) {
       logger.error({ err }, 'Scheduler: Terjadi error tidak terduga saat sinkronisasi.');
+    } finally {
+      syncRunning = false;
     }
   }, intervalMs);
 
@@ -43,7 +60,8 @@ export function startScheduler(sock?: WASocket): void {
     }, HOURLY_MS);
 
     // Cek satu kali saat startup setelah bot siap
-    setTimeout(async () => {
+    startupTimer = setTimeout(async () => {
+      startupTimer = null;
       try {
         await checkAllAssignmentAlerts(sock);
       } catch (err) {
@@ -61,6 +79,10 @@ export function stopScheduler(): void {
   if (deadlineTimer) {
     clearInterval(deadlineTimer);
     deadlineTimer = null;
+  }
+  if (startupTimer) {
+    clearTimeout(startupTimer);
+    startupTimer = null;
   }
   logger.info('Scheduler LMS dinonaktifkan.');
 }

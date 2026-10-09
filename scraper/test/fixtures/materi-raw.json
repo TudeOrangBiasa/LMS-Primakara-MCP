@@ -1,0 +1,40 @@
+{
+  "course": { "id": 321, "nama": "Basis Data - B" },
+  "modules": [
+    { "cmid": 501, "modtype": "resource", "name": "Modul Pertemuan 1", "section": "Pertemuan 1", "viewUrl": "https://lms.primakara.ac.id/mod/resource/view.php?id=501" },
+    { "cmid": 502, "modtype": "folder", "name": "Slide Kuliah", "section": "Pertemuan 2", "viewUrl": "https://lms.primakara.ac.id/mod/folder/view.php?id=502" },
+    { "cmid": 503, "modtype": "assign", "name": "Tugas ERD", "section": "Pertemuan 3", "viewUrl": "https://lms.primakara.ac.id/mod/assign/view.php?id=503" },
+    { "cmid": 504, "modtype": "url", "name": "Video Normalisasi", "section": "Pertemuan 3", "viewUrl": "https://lms.primakara.ac.id/mod/url/view.php?id=504" },
+    { "cmid": 505, "modtype": "forum", "name": "Forum Diskusi", "section": "Umum", "viewUrl": "https://lms.primakara.ac.id/mod/forum/view.php?id=505" }
+  ],
+  "details": {
+    "501": {
+      "directFile": "",
+      "externalUrl": "",
+      "links": [
+        { "url": "https://lms.primakara.ac.id/pluginfile.php/9001/mod_resource/content/3/Modul%201%20Basis%20Data.pdf", "tag": "object" },
+        { "url": "https://lms.primakara.ac.id/pluginfile.php/9001/mod_resource/content/3/Modul%201%20Basis%20Data.pdf?forcedownload=1", "tag": "a" },
+        { "url": "https://lms.primakara.ac.id/pluginfile.php/1/theme_primakara/logo/1700000000/logo.png", "tag": "img" }
+      ]
+    },
+    "502": {
+      "directFile": "",
+      "externalUrl": "",
+      "links": [
+        { "url": "https://lms.primakara.ac.id/pluginfile.php/9002/mod_folder/content/7/Slide%201.pptx?forcedownload=1", "tag": "a" },
+        { "url": "https://lms.primakara.ac.id/pluginfile.php/9002/mod_folder/content/7/sub/Slide%202.pdf?forcedownload=1", "tag": "a" }
+      ]
+    },
+    "503": {
+      "directFile": "",
+      "externalUrl": "",
+      "links": [
+        { "url": "https://lms.primakara.ac.id/pluginfile.php/9003/mod_assign/introattachment/0/Soal%20ERD.docx?forcedownload=1", "tag": "a" },
+        { "url": "https://lms.primakara.ac.id/pluginfile.php/9003/mod_assign/intro/contoh.png", "tag": "img" },
+        { "url": "https://lms.primakara.ac.id/pluginfile.php/9003/assignsubmission_file/submission_files/77/jawaban-saya.pdf", "tag": "a" }
+      ]
+    },
+    "504": { "directFile": "", "externalUrl": "https://youtu.be/abc123", "links": [] },
+    "505": { "directFile": "", "externalUrl": "", "links": [] }
+  }
+}

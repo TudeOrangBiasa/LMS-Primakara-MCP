@@ -1,26 +1,26 @@
 import fs from 'fs/promises';
 import fsSync from 'fs';
 import path from 'path';
-import { fileURLToPath } from 'url';
-import type { WASocket } from '@whiskeysockets/baileys';
+import type { WASocket, AnyMessageContent } from '@whiskeysockets/baileys';
 import type { AssignmentInfo, LMSData } from '../types/index.js';
 import { config } from '../config/index.js';
 import { logger } from '../utils/logger.js';
+import { STORAGE_DIR } from '../utils/paths.js';
+import { writeJsonAtomic } from '../utils/fsUtils.js';
+import { createSerialQueue } from '../utils/serial.js';
 import { getCachedLMSData } from './lmsService.js';
+import { formatWita } from '../utils/time.js';
+import {
+  formatRemaining,
+  planReminders,
+  stageLabel,
+  stageWindowText,
+  type TrackedAssignment,
+} from './reminders.js';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const BOT_ROOT = path.resolve(__dirname, '../..');
-const TRACKER_PATH = path.resolve(BOT_ROOT, 'scraper/storage/assignment-tracker.json');
+const TRACKER_PATH = path.resolve(STORAGE_DIR, 'assignment-tracker.json');
 
-export interface TrackedAssignment {
-  id: string;
-  nama: string;
-  course: string;
-  deadline: string;
-  firstSeenAt: string;
-  h1Notified: boolean;
-}
+export type { TrackedAssignment };
 
 export interface TrackerData {
   knownAssignments: TrackedAssignment[];
@@ -125,7 +125,6 @@ export function getDeadlineDate(a: AssignmentInfo): Date | null {
  * dimigrasi ke ID baru supaya tidak dianggap tugas baru (mencegah ping ganda).
  */
 function findTrackedAssignment(
-  tracker: TrackerData,
   knownMap: Map<string, TrackedAssignment>,
   a: AssignmentInfo
 ): { tracked: TrackedAssignment | undefined; migrated: boolean } {
@@ -142,8 +141,6 @@ function findTrackedAssignment(
   legacy.course = a.course;
   legacy.deadline = a.deadline;
   knownMap.set(id, legacy);
-  // Pastikan tidak ada duplikat entry di array tracker
-  tracker.knownAssignments = tracker.knownAssignments.filter((t) => t === legacy || t.id !== id);
   return { tracked: legacy, migrated: true };
 }
 
@@ -162,20 +159,16 @@ export async function loadTracker(): Promise<TrackerData> {
 
 export async function saveTracker(data: TrackerData): Promise<void> {
   try {
-    const dir = path.dirname(TRACKER_PATH);
-    if (!fsSync.existsSync(dir)) {
-      await fs.mkdir(dir, { recursive: true });
-    }
-    await fs.writeFile(TRACKER_PATH, JSON.stringify(data, null, 2), 'utf-8');
+    await writeJsonAtomic(TRACKER_PATH, data);
   } catch (err) {
     logger.error(err, 'Gagal menyimpan assignment-tracker.json:');
   }
 }
 
 /**
- * Mengirim pesan ke target grup yang diizinkan atau admin.
+ * Target notifikasi: grup yang di-ACC di ALLOWED_GROUP_ID, fallback ke nomor admin.
  */
-async function sendNotification(sock: WASocket, message: string): Promise<void> {
+export function getNotificationTargets(): string[] {
   // Hanya kirim ke grup yang di-ACC di ALLOWED_GROUP_ID
   const targets: string[] = [...config.allowedGroupIds];
 
@@ -185,15 +178,25 @@ async function sendNotification(sock: WASocket, message: string): Promise<void> 
       targets.push(`${num}@s.whatsapp.net`);
     }
   }
+  return targets;
+}
+
+/**
+ * Mengirim pesan (teks atau konten lain, misal dokumen) ke target grup yang diizinkan atau admin.
+ */
+export async function sendNotification(sock: WASocket, message: string | AnyMessageContent): Promise<void> {
+  const targets = getNotificationTargets();
 
   if (targets.length === 0) {
     logger.warn('Tidak ada grup ter-ACC untuk notifikasi (ALLOWED_GROUP_ID kosong). Notifikasi tidak dikirim.');
     return;
   }
 
+  const content: AnyMessageContent = typeof message === 'string' ? { text: message } : message;
+
   for (const target of targets) {
     try {
-      await sock.sendMessage(target, { text: message });
+      await sock.sendMessage(target, content);
       logger.info({ target }, 'Notifikasi tugas berhasil dikirim');
     } catch (err) {
       logger.error({ err, target }, 'Gagal mengirim notifikasi tugas');
@@ -219,7 +222,7 @@ export async function checkAndNotifyNewAssignments(
 
   for (const a of assignments) {
     const id = generateAssignmentId(a.course, a.nama);
-    const { tracked: existing, migrated } = findTrackedAssignment(tracker, knownMap, a);
+    const { tracked: existing, migrated } = findTrackedAssignment(knownMap, a);
     if (migrated) migratedAny = true;
     if (!existing) {
       newAssignments.push(a);
@@ -266,11 +269,13 @@ export async function checkAndNotifyNewAssignments(
 }
 
 /**
- * Deteksi dan ping pengingat H-1 jika tugas belum dikumpulkan dan deadline <= 24 jam.
+ * Pengingat deadline bertahap (default H-3 & H-1, atur via REMINDER_STAGES_HOURS).
+ * Tiap tugas menerima tiap tahap maksimal sekali; tugas dengan tahap sama digabung dalam satu pesan.
  */
-export async function checkAndNotifyDeadlineH1(
+export async function checkAndNotifyDeadlineReminders(
   sock: WASocket,
-  assignments: AssignmentInfo[]
+  assignments: AssignmentInfo[],
+  now: Date = new Date()
 ): Promise<number> {
   if (!Array.isArray(assignments) || assignments.length === 0) {
     return 0;
@@ -278,21 +283,16 @@ export async function checkAndNotifyDeadlineH1(
 
   const tracker = await loadTracker();
   const knownMap = new Map(tracker.knownAssignments.map((a) => [a.id, a]));
-  const now = new Date();
-  const ONE_DAY_MS = 24 * 60 * 60 * 1000;
-  const dueAssignments: Array<{ assignment: AssignmentInfo; remainingHours: number }> = [];
-
   let updated = false;
 
-  for (const a of assignments) {
-    const id = generateAssignmentId(a.course, a.nama);
-    const found = findTrackedAssignment(tracker, knownMap, a);
+  const items = assignments.map((a) => {
+    const found = findTrackedAssignment(knownMap, a);
     let tracked = found.tracked;
     if (found.migrated) updated = true;
 
     if (!tracked) {
       tracked = {
-        id,
+        id: generateAssignmentId(a.course, a.nama),
         nama: a.nama,
         course: a.course,
         deadline: a.deadline,
@@ -300,41 +300,36 @@ export async function checkAndNotifyDeadlineH1(
         h1Notified: false,
       };
       tracker.knownAssignments.push(tracked);
-      knownMap.set(id, tracked);
+      knownMap.set(tracked.id, tracked);
       updated = true;
     }
+    return { assignment: a, tracked, deadline: getDeadlineDate(a) };
+  });
 
-    if (tracked.h1Notified) continue;
+  const stages = config.reminderStagesHours;
+  const { byStage, changed } = planReminders(items, stages, now);
 
-    const deadlineDate = getDeadlineDate(a);
-    if (!deadlineDate) continue;
-
-    const diffMs = deadlineDate.getTime() - now.getTime();
-    if (diffMs > 0 && diffMs <= ONE_DAY_MS) {
-      const remainingHours = Math.max(1, Math.round(diffMs / (60 * 60 * 1000)));
-      dueAssignments.push({ assignment: a, remainingHours });
-      tracked.h1Notified = true;
-      updated = true;
-    }
-  }
-
-  if (updated) {
+  if (updated || changed) {
     await saveTracker(tracker);
   }
 
-  if (dueAssignments.length > 0) {
+  let total = 0;
+  // Kirim dari tahap paling mendesak (jam terkecil) dulu
+  for (const stage of [...byStage.keys()].sort((x, y) => x - y)) {
+    const entries = byStage.get(stage)!;
     const lines: string[] = [
-      '*PENGINGAT DEADLINE TUGAS (H-1)*',
+      `*PENGINGAT DEADLINE TUGAS (${stageLabel(stage)})*`,
       '--------------------------------',
-      'Perhatian! Tugas berikut mendekati batas akhir pengumpulan (kurang dari 24 jam):',
+      `Tugas berikut tenggatnya kurang dari ${stageWindowText(stage)}:`,
       '',
     ];
 
-    dueAssignments.forEach(({ assignment: a, remainingHours }, idx) => {
+    entries.forEach(({ assignment: a, deadline, remainingMs }, idx) => {
       lines.push(`${idx + 1}. *${a.nama}*`);
       lines.push(`   - Mata Kuliah: ${a.course || '-'}`);
-      lines.push(`   - Tenggat: ${a.deadline || '-'}`);
-      lines.push(`   - Sisa Waktu: ~${remainingHours} jam`);
+      lines.push(`   - Tenggat: ${formatWita(deadline)}`);
+      lines.push(`   - Sisa Waktu: ${formatRemaining(remainingMs)}`);
+      if (a.url) lines.push(`   - Link: ${a.url}`);
       lines.push('');
     });
 
@@ -342,27 +337,39 @@ export async function checkAndNotifyDeadlineH1(
     lines.push('Pastikan sudah mengunggah jawaban ke LMS sebelum portal ditutup.');
 
     await sendNotification(sock, lines.join('\n').trim());
-    logger.info(`Terkirim pengingat H-1 untuk ${dueAssignments.length} tugas.`);
+    logger.info(`Terkirim pengingat ${stageLabel(stage)} untuk ${entries.length} tugas.`);
+    total += entries.length;
   }
 
-  return dueAssignments.length;
+  return total;
 }
 
+// Cek alert dipanggil dari scheduler per jam, setelah sync, dan .updatelms; dijalankan
+// berurutan supaya tracker tidak ditulis bersamaan (bisa memicu ping ganda).
+const alertQueue = createSerialQueue();
+
 /**
- * Memeriksa seluruh alert tugas (tugas baru & H-1 deadline) berdasarkan data LMS cache.
+ * Memeriksa seluruh alert tugas (tugas baru & pengingat deadline) berdasarkan data LMS cache.
  */
-export async function checkAllAssignmentAlerts(
+export function checkAllAssignmentAlerts(
   sock: WASocket,
   data?: LMSData
-): Promise<{ newCount: number; h1Count: number }> {
+): Promise<{ newCount: number; reminderCount: number }> {
+  return alertQueue(() => runAssignmentAlerts(sock, data));
+}
+
+async function runAssignmentAlerts(
+  sock: WASocket,
+  data?: LMSData
+): Promise<{ newCount: number; reminderCount: number }> {
   const currentData = data || (await getCachedLMSData());
   if (!currentData || !Array.isArray(currentData.pendingAssignments)) {
-    return { newCount: 0, h1Count: 0 };
+    return { newCount: 0, reminderCount: 0 };
   }
 
   const assignments = currentData.pendingAssignments;
   const newCount = await checkAndNotifyNewAssignments(sock, assignments);
-  const h1Count = await checkAndNotifyDeadlineH1(sock, assignments);
+  const reminderCount = await checkAndNotifyDeadlineReminders(sock, assignments);
 
-  return { newCount, h1Count };
+  return { newCount, reminderCount };
 }

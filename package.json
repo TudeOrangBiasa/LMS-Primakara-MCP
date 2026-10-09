@@ -9,7 +9,7 @@
     "build": "tsc",
     "start": "node dist/index.js",
     "scrape": "npm run --prefix scraper scrape",
-    "login:browser": "npm run --prefix scraper login:browser"
+    "test": "tsx --test test/*.test.ts"
   },
   "keywords": [
     "whatsapp",

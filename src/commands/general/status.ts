@@ -1,6 +1,7 @@
 import type { Command, CommandContext } from '../../types/index.js';
 import { getCachedLMSData } from '../../services/lmsService.js';
 import { config } from '../../config/index.js';
+import { formatWita } from '../../utils/time.js';
 
 export const statusCommand: Command = {
   name: 'status',
@@ -15,11 +16,7 @@ export const statusCommand: Command = {
       ? data.pendingAssignments.length
       : 0;
 
-    let syncTime = '-';
-    if (data?.scrapedAt) {
-      const date = new Date(data.scrapedAt);
-      syncTime = date.toLocaleString('id-ID', { timeZone: 'Asia/Makassar' }) + ' WITA';
-    }
+    const syncTime = data?.scrapedAt ? formatWita(data.scrapedAt) : '-';
 
     const lines = [
       '*STATUS BOT AKADEMIK LMS*',

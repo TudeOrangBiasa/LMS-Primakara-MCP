@@ -1,5 +1,6 @@
 import dotenv from 'dotenv';
 import path from 'path';
+import { parseReminderStages } from '../services/reminders.js';
 
 dotenv.config();
 
@@ -10,9 +11,13 @@ export interface AppConfig {
   authMode: 'qr' | 'pairing';
   pairingPhoneNumber?: string;
   adminNumbers: string[];
-  allowedGroupId?: string;
   allowedGroupIds: string[];
   autoUpdateHours: number;
+  reminderStagesHours: number[];
+  materiEnabled: boolean;
+  materiMaxMb: number;
+  materiMaxPerRun: number;
+  materiSendDelayMs: number;
 }
 
 const parseAdminNumbers = (raw: string | undefined): string[] => {
@@ -40,8 +45,14 @@ export const config: AppConfig = {
   authMode: (process.env.AUTH_MODE as 'qr' | 'pairing') || 'qr',
   pairingPhoneNumber: process.env.PAIRING_PHONE_NUMBER || undefined,
   adminNumbers: parseAdminNumbers(process.env.ADMIN_NUMBERS),
-  allowedGroupId: parsedGroupIds[0] || undefined,
   allowedGroupIds: parsedGroupIds,
   autoUpdateHours: Math.max(1, Number(process.env.AUTO_UPDATE_HOURS) || 12),
+  // Tahap pengingat deadline dalam jam (default 72,24 = H-3 & H-1)
+  reminderStagesHours: parseReminderStages(process.env.REMINDER_STAGES_HOURS),
+  // Fitur materi (default nonaktif)
+  materiEnabled: (process.env.MATERI_ENABLED || '').toLowerCase() === 'true',
+  materiMaxMb: Math.max(1, Number(process.env.MATERI_MAX_MB) || 50),
+  materiMaxPerRun: Math.max(1, Number(process.env.MATERI_MAX_PER_RUN) || 10),
+  materiSendDelayMs: Math.max(0, Number(process.env.MATERI_SEND_DELAY_MS ?? 3000) || 0),
 };
 

@@ -12,8 +12,10 @@ Bot WhatsApp khusus asisten akademik LMS Primakara (Jadwal kuliah, Tugas pending
 - **Command Group ID**: `.groupid` untuk cek ID unik grup WhatsApp.
 - **Auto-Update 12 Jam**: Sinkronisasi data otomatis setiap 12 jam.
 - **Auto-Ping Tugas Baru**: Otomatis mengirim pesan saat ada tugas baru di portal LMS.
-- **Auto-Ping H-1 Deadline**: Pengingat otomatis saat tugas mendekati batas waktu (< 24 jam) yang belum dikumpulkan.
+- **Pengingat Deadline Bertahap**: Pengingat otomatis H-3 & H-1 (atur via `REMINDER_STAGES_HOURS`, default `72,24`) untuk tugas yang belum dikumpulkan, lengkap dengan link tugas & sisa waktu. Tiap tahap dikirim sekali per tugas, tugas di tahap yang sama digabung dalam satu pesan.
 - **Update Manual**: `.updatelms` (khusus admin).
+- **Materi Kuliah (opsional, `MATERI_ENABLED=true`)**: materi/lampiran tugas baru dari LMS otomatis dikirim ke grup ter-ACC sebagai dokumen WA (maks `MATERI_MAX_MB`), link eksternal dikirim sebagai link. Perintah: `.materi`, `.materi <nama matkul>`, `.materi kirim <nomor>`, `.materi sync` (admin). Run pertama hanya membuat baseline (tidak mengirim apa pun).
+- **Cari Materi**: `.cari <kata kunci>` mencari materi di semua mata kuliah (nama materi, nama file, nama matkul; semua kata harus cocok, tidak peduli huruf besar/aksen), lalu `.cari kirim <nomor>` untuk menerima file-nya. Butuh `MATERI_ENABLED=true`.
 
 ---
 
@@ -50,7 +52,13 @@ Bot WhatsApp khusus asisten akademik LMS Primakara (Jadwal kuliah, Tugas pending
    npm run --prefix scraper build
    ```
 
-6. **Jalankan Bot**:
+6. **Jalankan Test (opsional)**:
+   ```bash
+   npm test
+   npm run --prefix scraper test
+   ```
+
+7. **Jalankan Bot**:
    - Mode Development:
      ```bash
      npm run dev

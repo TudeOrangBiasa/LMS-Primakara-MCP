@@ -14,6 +14,17 @@ import type {
   ScraperOptions,
 } from "./types.js";
 import { mapMoodleActionEvents, startOfTodayWitaSeconds, type MoodleActionEvent } from "./moodleEvents.js";
+import { scrapeMateri, downloadMateriFile, type MateriData, type MateriDownloadResult } from "./materi.js";
+
+export interface MateriCliOptions extends ScraperOptions {
+  /** File output JSON (katalog materi / hasil unduh). */
+  dataFile?: string;
+  /** Tracker materi milik bot (seenKeys). Tidak ada = baseline. */
+  trackerFile?: string;
+  filesDir?: string;
+  maxPerRun?: number;
+  maxMb?: number;
+}
 
 export * from "./types.js";
 
@@ -32,6 +43,7 @@ if (fsSync.existsSync(SCRAPER_ENV)) {
 }
 
 const LMS_URL = process.env.LMS_URL || "https://lms.primakara.ac.id";
+const LMS_HOST = new URL(LMS_URL).host;
 const LMS_USERNAME = process.env.LMS_USERNAME || "";
 const LMS_PASSWORD = process.env.LMS_PASSWORD || "";
 
@@ -41,7 +53,7 @@ const LMS_PASSWORD = process.env.LMS_PASSWORD || "";
  */
 async function isLoggedIn(page: Page): Promise<boolean> {
   const url = page.url();
-  if (!url.includes("lms.primakara.ac.id") || url.includes("/login/")) {
+  if (!url.includes(LMS_HOST) || url.includes("/login/")) {
     return false;
   }
 
@@ -61,9 +73,7 @@ async function isLoggedIn(page: Page): Promise<boolean> {
  */
 async function saveCookies(page: Page, filePath: string): Promise<void> {
   try {
-    const cookies = await page.cookies();
-    await fs.mkdir(path.dirname(filePath), { recursive: true });
-    await fs.writeFile(filePath, JSON.stringify(cookies, null, 2), "utf-8");
+    await writeJsonFile(filePath, await page.cookies());
   } catch (err) {
     console.warn("[SESSION] Gagal menyimpan cookies:", err instanceof Error ? err.message : err);
   }
@@ -120,7 +130,7 @@ async function loginViaSSO(
 
   let currentUrl = page.url();
 
-  if (currentUrl.includes("lms.primakara.ac.id")) {
+  if (currentUrl.includes(LMS_HOST)) {
     const ssoLink = await page.$(
       'a[href*="auth/oidc"], a[href*="oauth2"], .potentialidp a, a[title*="SSO"], .login-identityproviders a, a[href*="auth/sso"]'
     );
@@ -167,7 +177,7 @@ async function loginViaSSO(
     while (retries < 6 && !currentUrl.includes("/my/")) {
       await new Promise((r) => setTimeout(r, 1500));
       currentUrl = page.url();
-      if (currentUrl.includes("/my/") || currentUrl.includes("lms.primakara.ac.id")) break;
+      if (currentUrl.includes("/my/") || currentUrl.includes(LMS_HOST)) break;
       retries++;
     }
   }
@@ -523,50 +533,20 @@ export async function scrapeProfile(page: Page, fallbackNim?: string): Promise<U
   return profile;
 }
 
-/**
- * Validasi login user ke LMS via SSO Primakara (cepat tanpa scraping konten).
- */
-
-export async function validateCredentials(
-  username: string,
-  password: string,
-  sessionFile?: string
-): Promise<boolean> {
-  const browser = await puppeteer.launch({
-    headless: true,
-    args: ["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage"],
-  });
-
-  try {
-    const page = await browser.newPage();
-    await setupPageOptimizations(page);
-    await page.setViewport({ width: 1280, height: 900 });
-    await page.setUserAgent(
-      "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-    );
-
-    await loginViaSSO(page, username, password);
-
-    if (sessionFile) {
-      await saveCookies(page, sessionFile);
-    }
-    return true;
-  } catch (err) {
-    console.error("[VALIDATE] Login gagal:", err instanceof Error ? err.message : err);
-    return false;
-  } finally {
-    await browser.close().catch(() => {});
-  }
-}
+const DEFAULT_USER_AGENT =
+  "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
 
 /**
- * Main scraper function yang dapat di-import dan dipanggil oleh module lain.
+ * Buka browser, login (pakai session cache jika valid), lalu jalankan `task` dengan page yang sudah login.
+ * Jika gagal, coba ulang sekali tanpa session cache.
  */
-export async function scrapeLMS(options: ScraperOptions = {}): Promise<LMSData> {
+async function withLoggedInPage<T>(
+  options: ScraperOptions,
+  task: (page: Page) => Promise<T>
+): Promise<T> {
   const {
     headless = true,
     useSessionCache = true,
-    saveDataCache = true,
     storageDir = path.resolve(PROJECT_ROOT, "storage"),
     retryCount = 1,
   } = options;
@@ -579,11 +559,10 @@ export async function scrapeLMS(options: ScraperOptions = {}): Promise<LMSData> 
   }
 
   const sessionFile = options.sessionFile || path.resolve(storageDir, "session.json");
-  const cacheFile = options.cacheFile || path.resolve(storageDir, "lms-latest.json");
 
   let browser: Browser | null = null;
 
-  const runScrape = async (isRetry = false): Promise<LMSData> => {
+  const runOnce = async (isRetry = false): Promise<T> => {
     browser = await puppeteer.launch({
       headless,
       args: ["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage"],
@@ -592,9 +571,7 @@ export async function scrapeLMS(options: ScraperOptions = {}): Promise<LMSData> 
     const page = await browser.newPage();
     await setupPageOptimizations(page);
     await page.setViewport({ width: 1280, height: 900 });
-    await page.setUserAgent(
-      "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-    );
+    await page.setUserAgent(DEFAULT_USER_AGENT);
 
     let loggedIn = false;
 
@@ -614,7 +591,6 @@ export async function scrapeLMS(options: ScraperOptions = {}): Promise<LMSData> 
       }
     }
 
-    // Jika belum login, jalankan flow login SSO
     if (!loggedIn) {
       await loginViaSSO(page, username, password);
       if (useSessionCache) {
@@ -623,38 +599,11 @@ export async function scrapeLMS(options: ScraperOptions = {}): Promise<LMSData> 
       }
     }
 
-    // Ekstraksi data
-    const [profile, kelas, pendingAssignments, calendar] = await Promise.all([
-      scrapeProfile(page, username),
-      scrapeKelas(page),
-      scrapePendingAssignments(page),
-      scrapeCalendar(page),
-    ]);
-
-    const result: LMSData = {
-      scrapedAt: new Date().toISOString(),
-      profile,
-      kelas,
-      pendingAssignments,
-      calendar,
-    };
-
-    // Simpan hasil scraping ke data cache
-    if (saveDataCache) {
-      try {
-        await fs.mkdir(path.dirname(cacheFile), { recursive: true });
-        await fs.writeFile(cacheFile, JSON.stringify(result, null, 2), "utf-8");
-        console.log(`[STORAGE] Data berhasil disimpan ke ${cacheFile}`);
-      } catch (err) {
-        console.warn("[STORAGE] Gagal menyimpan cache data:", err instanceof Error ? err.message : err);
-      }
-    }
-
-    return result;
+    return await task(page);
   };
 
   try {
-    return await runScrape(false);
+    return await runOnce(false);
   } catch (err) {
     if (browser) {
       await (browser as Browser).close().catch(() => {});
@@ -670,7 +619,7 @@ export async function scrapeLMS(options: ScraperOptions = {}): Promise<LMSData> 
         }
       } catch {}
 
-      return await runScrape(true);
+      return await runOnce(true);
     }
 
     throw err;
@@ -681,62 +630,166 @@ export async function scrapeLMS(options: ScraperOptions = {}): Promise<LMSData> 
   }
 }
 
-// Eksekusi CLI jika file dijalankan langsung
-const isMain = process.argv[1]?.endsWith("scraper.ts") || process.argv[1]?.endsWith("scraper.js");
-if (isMain) {
-  const cliArgs = process.argv.slice(2);
-  let cliUsername = "";
-  let cliPassword = "";
-  let cliSession = "";
-  let cliData = "";
-  let cliCheckOnly = false;
+/** Tulis JSON atomik (file sementara + rename) supaya cache tidak korup jika proses mati. */
+async function writeJsonFile(filePath: string, data: unknown): Promise<void> {
+  await fs.mkdir(path.dirname(filePath), { recursive: true });
+  const tmp = `${filePath}.${process.pid}.tmp`;
+  await fs.writeFile(tmp, JSON.stringify(data, null, 2), "utf-8");
+  await fs.rename(tmp, filePath);
+}
 
-  for (let i = 0; i < cliArgs.length; i++) {
-    if (cliArgs[i] === "--username" && cliArgs[i + 1]) cliUsername = cliArgs[++i];
-    else if (cliArgs[i] === "--password" && cliArgs[i + 1]) cliPassword = cliArgs[++i];
-    else if (cliArgs[i] === "--session" && cliArgs[i + 1]) cliSession = cliArgs[++i];
-    else if (cliArgs[i] === "--data" && cliArgs[i + 1]) cliData = cliArgs[++i];
-    else if (cliArgs[i] === "--check-only") cliCheckOnly = true;
-  }
+/**
+ * Main scraper function yang dapat di-import dan dipanggil oleh module lain.
+ */
+export async function scrapeLMS(options: ScraperOptions = {}): Promise<LMSData> {
+  const {
+    saveDataCache = true,
+    storageDir = path.resolve(PROJECT_ROOT, "storage"),
+  } = options;
+  const cacheFile = options.cacheFile || path.resolve(storageDir, "lms-latest.json");
 
-  const targetUser = cliUsername || LMS_USERNAME;
-  const targetPass = cliPassword || LMS_PASSWORD;
+  return await withLoggedInPage(options, async (page) => {
+    // Pastikan sudah di dashboard SEBELUM scraping paralel: navigasi di tengah
+    // Promise.all akan menghancurkan context evaluate scraper lain.
+    if (!page.url().includes("/my/")) {
+      await page.goto(`${LMS_URL}/my/`, { waitUntil: "domcontentloaded", timeout: 30000 });
+    }
+    const [profile, kelas, pendingAssignments, calendar] = await Promise.all([
+      scrapeProfile(page, options.username || LMS_USERNAME),
+      scrapeKelas(page),
+      scrapePendingAssignments(page),
+      scrapeCalendar(page),
+    ]);
 
-  console.log("=== LMS Primakara Scraper ===");
-  console.log(`Target: ${LMS_URL}`);
-  console.log(`User: ${targetUser ? targetUser.replace(/(?<=.{3}).(?=.*@)/g, '*') : '(kosong)'}\n`);
+    const result: LMSData = {
+      scrapedAt: new Date().toISOString(),
+      profile,
+      kelas,
+      pendingAssignments,
+      calendar,
+    };
 
-  if (cliCheckOnly) {
-    validateCredentials(targetUser, targetPass, cliSession || undefined)
-      .then((isValid) => {
-        if (isValid) {
-          console.log("[RESULT] AUTH_SUCCESS");
-          process.exit(0);
-        } else {
-          console.log("[RESULT] AUTH_FAILED");
-          process.exit(1);
-        }
-      })
-      .catch((err) => {
-        console.error("Fatal Error:", err instanceof Error ? err.message : err);
-        process.exit(1);
-      });
-  } else {
-    scrapeLMS({
-      username: targetUser,
-      password: targetPass,
-      sessionFile: cliSession || undefined,
-      cacheFile: cliData || undefined,
-    })
-      .then((data) => {
-        console.log("\n=== HASIL SCRAPING ===\n");
-        console.log(`Berhasil mengambil ${data.kelas.length} kelas.`);
-        process.exit(0);
-      })
-      .catch((error) => {
-        console.error("Fatal Error:", error instanceof Error ? error.message : error);
-        process.exit(1);
-      });
+    if (saveDataCache) {
+      try {
+        await writeJsonFile(cacheFile, result);
+        console.log(`[STORAGE] Data berhasil disimpan ke ${cacheFile}`);
+      } catch (err) {
+        console.warn("[STORAGE] Gagal menyimpan cache data:", err instanceof Error ? err.message : err);
+      }
+    }
+
+    return result;
+  });
+}
+
+/**
+ * Baca daftar key materi yang sudah dikenal dari tracker bot.
+ * null = tracker belum ada (baseline).
+ */
+async function readKnownMateriKeys(trackerFile: string): Promise<Set<string> | null> {
+  if (!fsSync.existsSync(trackerFile)) return null;
+  try {
+    const parsed = JSON.parse(await fs.readFile(trackerFile, "utf-8"));
+    return new Set(Array.isArray(parsed?.seenKeys) ? parsed.seenKeys : []);
+  } catch (err) {
+    console.warn("[MATERI] Tracker tidak bisa dibaca, dianggap baseline:", err instanceof Error ? err.message : err);
+    return null;
   }
 }
 
+/**
+ * Scrape katalog materi + unduh file untuk materi baru.
+ */
+export async function scrapeMateriLMS(options: MateriCliOptions): Promise<MateriData> {
+  const storageDir = options.storageDir || path.resolve(PROJECT_ROOT, "storage");
+  const dataFile = options.dataFile || path.resolve(storageDir, "materi-latest.json");
+  const trackerFile = options.trackerFile || path.resolve(storageDir, "materi-tracker.json");
+  const filesDir = options.filesDir || path.resolve(storageDir, "materi-files");
+  const knownKeys = await readKnownMateriKeys(trackerFile);
+
+  const data = await withLoggedInPage(options, (page) =>
+    scrapeMateri(page, {
+      lmsUrl: LMS_URL,
+      knownKeys,
+      maxPerRun: options.maxPerRun ?? 10,
+      maxBytes: (options.maxMb ?? 50) * 1024 * 1024,
+      filesDir,
+      userAgent: DEFAULT_USER_AGENT,
+    })
+  );
+
+  await writeJsonFile(dataFile, data);
+  console.log(`[STORAGE] Data materi disimpan ke ${dataFile}`);
+  return data;
+}
+
+/**
+ * Unduh satu file materi (untuk perintah .materi kirim) dan simpan hasilnya ke resultFile.
+ */
+export async function downloadMateriLMS(
+  options: MateriCliOptions & { fileUrl: string }
+): Promise<MateriDownloadResult> {
+  const storageDir = options.storageDir || path.resolve(PROJECT_ROOT, "storage");
+  const filesDir = options.filesDir || path.resolve(storageDir, "materi-files");
+  const resultFile = options.dataFile || path.resolve(storageDir, "materi-download.json");
+
+  const result = await withLoggedInPage(options, (page) =>
+    downloadMateriFile(page, options.fileUrl, filesDir, (options.maxMb ?? 50) * 1024 * 1024, DEFAULT_USER_AGENT)
+  );
+
+  await writeJsonFile(resultFile, result);
+  console.log(`[MATERI] Unduh file: ${result.status}${result.error ? ` (${result.error})` : ""}`);
+  return result;
+}
+
+// Eksekusi CLI jika file dijalankan langsung.
+// Kredensial hanya dibaca dari env (LMS_USERNAME/LMS_PASSWORD), tidak lewat argumen CLI.
+const isMain = process.argv[1]?.endsWith("scraper.ts") || process.argv[1]?.endsWith("scraper.js");
+if (isMain) {
+  const cliArgs = process.argv.slice(2);
+  const opts: MateriCliOptions = {};
+  let mode: "lms" | "materi" | "download" = "lms";
+  let fileUrl = "";
+
+  for (let i = 0; i < cliArgs.length; i++) {
+    const arg = cliArgs[i];
+    const next = cliArgs[i + 1];
+    if (arg === "--materi") mode = "materi";
+    else if (arg === "--materi-download" && next) {
+      mode = "download";
+      fileUrl = cliArgs[++i];
+    }
+    else if (arg === "--session" && next) opts.sessionFile = cliArgs[++i];
+    else if (arg === "--data" && next) opts.dataFile = cliArgs[++i];
+    else if (arg === "--known" && next) opts.trackerFile = cliArgs[++i];
+    else if (arg === "--files-dir" && next) opts.filesDir = cliArgs[++i];
+    else if (arg === "--max-per-run" && next) opts.maxPerRun = Number(cliArgs[++i]);
+    else if (arg === "--max-mb" && next) opts.maxMb = Number(cliArgs[++i]);
+  }
+  if (!Number.isFinite(opts.maxPerRun)) delete opts.maxPerRun;
+  if (!Number.isFinite(opts.maxMb)) delete opts.maxMb;
+
+  console.log("=== LMS Primakara Scraper ===");
+  console.log(`Target: ${LMS_URL}`);
+  console.log(`User: ${LMS_USERNAME ? LMS_USERNAME.replace(/(?<=.{3}).(?=.*@)/g, "*") : "(kosong)"}\n`);
+
+  const job: Promise<boolean> =
+    mode === "download"
+      ? downloadMateriLMS({ ...opts, fileUrl }).then((r) => r.status !== "failed")
+      : mode === "materi"
+        ? scrapeMateriLMS(opts).then((data) => {
+            console.log(`\n=== HASIL MATERI ===\n${data.courses.length} course, ${data.items.length} materi.`);
+            return true;
+          })
+        : scrapeLMS({ sessionFile: opts.sessionFile, cacheFile: opts.dataFile }).then((data) => {
+            console.log(`\n=== HASIL SCRAPING ===\nBerhasil mengambil ${data.kelas.length} kelas.`);
+            return true;
+          });
+
+  job
+    .then((ok) => process.exit(ok ? 0 : 1))
+    .catch((err) => {
+      console.error("Fatal Error:", err instanceof Error ? err.message : err);
+      process.exit(1);
+    });
+}
