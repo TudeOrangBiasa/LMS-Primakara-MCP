@@ -26,6 +26,19 @@ export interface TrackerData {
   knownAssignments: TrackedAssignment[];
 }
 
+/**
+ * Opsi target notifikasi. Default = perilaku lama (tracker bersama, kirim ke grup ter-ACC).
+ * Untuk user yang login per orang: tracker per user + DM ke nomor user.
+ */
+export interface AlertOptions {
+  trackerPath?: string;
+  targets?: string[];
+  /** Pesan untuk satu orang (kata "kamu"), bukan grup. */
+  personal?: boolean;
+  /** Catat tugas baru tanpa mengirim pesan (baseline saat user baru login). */
+  silentNew?: boolean;
+}
+
 const BULAN_MAP: Record<string, number> = {
   januari: 0, jan: 0,
   februari: 1, feb: 1,
@@ -144,12 +157,12 @@ function findTrackedAssignment(
   return { tracked: legacy, migrated: true };
 }
 
-export async function loadTracker(): Promise<TrackerData> {
+export async function loadTracker(trackerPath: string = TRACKER_PATH): Promise<TrackerData> {
   try {
-    if (!fsSync.existsSync(TRACKER_PATH)) {
+    if (!fsSync.existsSync(trackerPath)) {
       return { knownAssignments: [] };
     }
-    const raw = await fs.readFile(TRACKER_PATH, 'utf-8');
+    const raw = await fs.readFile(trackerPath, 'utf-8');
     return JSON.parse(raw) as TrackerData;
   } catch (err) {
     logger.error(err, 'Gagal membaca assignment-tracker.json:');
@@ -157,9 +170,9 @@ export async function loadTracker(): Promise<TrackerData> {
   }
 }
 
-export async function saveTracker(data: TrackerData): Promise<void> {
+export async function saveTracker(data: TrackerData, trackerPath: string = TRACKER_PATH): Promise<void> {
   try {
-    await writeJsonAtomic(TRACKER_PATH, data);
+    await writeJsonAtomic(trackerPath, data);
   } catch (err) {
     logger.error(err, 'Gagal menyimpan assignment-tracker.json:');
   }
@@ -184,8 +197,12 @@ export function getNotificationTargets(): string[] {
 /**
  * Mengirim pesan (teks atau konten lain, misal dokumen) ke target grup yang diizinkan atau admin.
  */
-export async function sendNotification(sock: WASocket, message: string | AnyMessageContent): Promise<void> {
-  const targets = getNotificationTargets();
+export async function sendNotification(
+  sock: WASocket,
+  message: string | AnyMessageContent,
+  explicitTargets?: string[]
+): Promise<void> {
+  const targets = explicitTargets ?? getNotificationTargets();
 
   if (targets.length === 0) {
     logger.warn('Tidak ada grup ter-ACC untuk notifikasi (ALLOWED_GROUP_ID kosong). Notifikasi tidak dikirim.');
@@ -209,13 +226,14 @@ export async function sendNotification(sock: WASocket, message: string | AnyMess
  */
 export async function checkAndNotifyNewAssignments(
   sock: WASocket,
-  assignments: AssignmentInfo[]
+  assignments: AssignmentInfo[],
+  opts: AlertOptions = {}
 ): Promise<number> {
   if (!Array.isArray(assignments) || assignments.length === 0) {
     return 0;
   }
 
-  const tracker = await loadTracker();
+  const tracker = await loadTracker(opts.trackerPath);
   const knownMap = new Map(tracker.knownAssignments.map((a) => [a.id, a]));
   const newAssignments: AssignmentInfo[] = [];
   let migratedAny = false;
@@ -240,12 +258,12 @@ export async function checkAndNotifyNewAssignments(
   }
 
   if (newAssignments.length > 0 || migratedAny) {
-    await saveTracker(tracker);
+    await saveTracker(tracker, opts.trackerPath);
   }
 
-  if (newAssignments.length > 0) {
+  if (newAssignments.length > 0 && !opts.silentNew) {
     const lines: string[] = [
-      '*PEMBERITAHUAN TUGAS BARU LMS*',
+      opts.personal ? '*TUGAS BARU KAMU DI LMS*' : '*PEMBERITAHUAN TUGAS BARU LMS*',
       '--------------------------------',
       `Ditemukan ${newAssignments.length} tugas baru di portal LMS Primakara:`,
       '',
@@ -261,7 +279,7 @@ export async function checkAndNotifyNewAssignments(
     lines.push('--------------------------------');
     lines.push('Segera periksa portal LMS dan selesaikan tugas.');
 
-    await sendNotification(sock, lines.join('\n').trim());
+    await sendNotification(sock, lines.join('\n').trim(), opts.targets);
     logger.info(`Terkirim notifikasi ${newAssignments.length} tugas baru.`);
   }
 
@@ -275,13 +293,14 @@ export async function checkAndNotifyNewAssignments(
 export async function checkAndNotifyDeadlineReminders(
   sock: WASocket,
   assignments: AssignmentInfo[],
-  now: Date = new Date()
+  now: Date = new Date(),
+  opts: AlertOptions = {}
 ): Promise<number> {
   if (!Array.isArray(assignments) || assignments.length === 0) {
     return 0;
   }
 
-  const tracker = await loadTracker();
+  const tracker = await loadTracker(opts.trackerPath);
   const knownMap = new Map(tracker.knownAssignments.map((a) => [a.id, a]));
   let updated = false;
 
@@ -310,7 +329,7 @@ export async function checkAndNotifyDeadlineReminders(
   const { byStage, changed } = planReminders(items, stages, now);
 
   if (updated || changed) {
-    await saveTracker(tracker);
+    await saveTracker(tracker, opts.trackerPath);
   }
 
   let total = 0;
@@ -318,9 +337,9 @@ export async function checkAndNotifyDeadlineReminders(
   for (const stage of [...byStage.keys()].sort((x, y) => x - y)) {
     const entries = byStage.get(stage)!;
     const lines: string[] = [
-      `*PENGINGAT DEADLINE TUGAS (${stageLabel(stage)})*`,
+      `*PENGINGAT DEADLINE TUGAS${opts.personal ? ' KAMU' : ''} (${stageLabel(stage)})*`,
       '--------------------------------',
-      `Tugas berikut tenggatnya kurang dari ${stageWindowText(stage)}:`,
+      `${opts.personal ? 'Tugas kamu yang belum dikumpulkan' : 'Tugas berikut'} tenggatnya kurang dari ${stageWindowText(stage)}:`,
       '',
     ];
 
@@ -336,7 +355,7 @@ export async function checkAndNotifyDeadlineReminders(
     lines.push('--------------------------------');
     lines.push('Pastikan sudah mengunggah jawaban ke LMS sebelum portal ditutup.');
 
-    await sendNotification(sock, lines.join('\n').trim());
+    await sendNotification(sock, lines.join('\n').trim(), opts.targets);
     logger.info(`Terkirim pengingat ${stageLabel(stage)} untuk ${entries.length} tugas.`);
     total += entries.length;
   }
@@ -358,12 +377,38 @@ export function checkAllAssignmentAlerts(
   return alertQueue(() => runAssignmentAlerts(sock, data));
 }
 
+/**
+ * Alert tugas untuk SATU user (tracker per user, kirim via DM). Antrian sama dengan alert
+ * grup supaya pengiriman WA tetap berurutan.
+ */
+export function checkUserAssignmentAlerts(
+  sock: WASocket,
+  assignments: AssignmentInfo[],
+  opts: { trackerPath: string; target: string; now?: Date }
+): Promise<{ newCount: number; reminderCount: number }> {
+  return alertQueue(async () => {
+    const silentNew = !fsSync.existsSync(opts.trackerPath);
+    const base: AlertOptions = { trackerPath: opts.trackerPath, targets: [opts.target], personal: true };
+    const newCount = await checkAndNotifyNewAssignments(sock, assignments, { ...base, silentNew });
+    const reminderCount = await checkAndNotifyDeadlineReminders(sock, assignments, opts.now ?? new Date(), base);
+    if (silentNew && !fsSync.existsSync(opts.trackerPath)) {
+      // Tandai baseline sudah dibuat walau belum ada tugas, supaya tugas berikutnya dikabari.
+      await saveTracker({ knownAssignments: [] }, opts.trackerPath);
+    }
+    return { newCount: silentNew ? 0 : newCount, reminderCount };
+  });
+}
+
 async function runAssignmentAlerts(
   sock: WASocket,
   data?: LMSData
 ): Promise<{ newCount: number; reminderCount: number }> {
   const currentData = data || (await getCachedLMSData());
   if (!currentData || !Array.isArray(currentData.pendingAssignments)) {
+    return { newCount: 0, reminderCount: 0 };
+  }
+
+  if (!config.groupRemindersEnabled) {
     return { newCount: 0, reminderCount: 0 };
   }
 
