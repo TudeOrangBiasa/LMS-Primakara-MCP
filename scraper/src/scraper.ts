@@ -554,11 +554,14 @@ async function withLoggedInPage<T>(
   const username = options.username || LMS_USERNAME;
   const password = options.password || LMS_PASSWORD;
 
-  if (!username || !password) {
+  const sessionFile = options.sessionFile || path.resolve(storageDir, "session.json");
+
+  // Session cache (mis. hasil ekspor login browser) boleh dipakai tanpa
+  // kredensial; kredensial hanya wajib bila tidak ada sesi yang bisa dicoba.
+  const hasSessionCache = useSessionCache && fsSync.existsSync(sessionFile);
+  if ((!username || !password) && !hasSessionCache) {
     throw new Error("Kredensial username dan password LMS belum diberikan.");
   }
-
-  const sessionFile = options.sessionFile || path.resolve(storageDir, "session.json");
 
   let browser: Browser | null = null;
 
@@ -592,6 +595,11 @@ async function withLoggedInPage<T>(
     }
 
     if (!loggedIn) {
+      if (!username || !password) {
+        throw new Error(
+          "Session cache kadaluarsa dan kredensial LMS kosong. Login ulang lewat browser lalu ekspor sesi, atau isi LMS_USERNAME/LMS_PASSWORD di .env.",
+        );
+      }
       await loginViaSSO(page, username, password);
       if (useSessionCache) {
         await saveCookies(page, sessionFile);
@@ -610,7 +618,7 @@ async function withLoggedInPage<T>(
       browser = null;
     }
 
-    if (retryCount > 0) {
+    if (retryCount > 0 && username && password) {
       console.warn(`[RETRY] Scraping gagal (${err instanceof Error ? err.message : err}). Mencoba ulang tanpa cache session...`);
       // Hapus session file jika ada kemungkinan session corrupt
       try {

@@ -1,5 +1,7 @@
 node_modules/
 dist/
+bin/
+http-shim/bin/
 .env
 .env.*
 !.env.example
