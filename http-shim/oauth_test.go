@@ -275,3 +275,145 @@ func TestOAuthFullFlowAndMoodleTugas(t *testing.T) {
 		t.Fatalf("after revoke status=%d, want 401", afterRes.StatusCode)
 	}
 }
+
+func TestGoogleOAuthOneClickFlow(t *testing.T) {
+	var currentEmail = "intruder@evil.com"
+	fakeGoogle := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/token":
+			_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "g_acc_123"})
+		case "/userinfo":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"sub":            "999999",
+				"email":          currentEmail,
+				"email_verified": true,
+				"name":           "Owner LMS",
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer fakeGoogle.Close()
+
+	dir := t.TempDir()
+	fake := filepath.Join(dir, "fake-lms-mcp")
+	if err := os.WriteFile(fake, []byte(fakeChild), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	s := newShim(config{bin: fake, host: "127.0.0.1", health: "/healthz", authRequired: true})
+	o, err := newOAuthServer("https://lms-mcp.example", t.TempDir(), "", newMoodleClient("https://lms.example", 3), googleConfig{
+		ClientID:      "g_client_id",
+		ClientSecret:  "g_client_secret",
+		AllowedEmails: parseAllowlist("owner@primakara.ac.id"),
+		AuthURL:       fakeGoogle.URL + "/auth",
+		TokenURL:      fakeGoogle.URL + "/token",
+		UserInfoURL:   fakeGoogle.URL + "/userinfo",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.oauth = o
+	defer s.close()
+
+	srv := httptest.NewServer(s)
+	defer srv.Close()
+
+	noRedirect := &http.Client{CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
+
+	regRes, err := http.Post(srv.URL+"/oauth/register", "application/json", strings.NewReader(`{"client_name":"ChatGPT","redirect_uris":["https://chatgpt.com/callback"]}`))
+	if err != nil || regRes.StatusCode != http.StatusCreated {
+		t.Fatalf("register failed: %v %v", regRes, err)
+	}
+	var reg map[string]any
+	_ = json.NewDecoder(regRes.Body).Decode(&reg)
+	_ = regRes.Body.Close()
+	clientID := reg["client_id"].(string)
+
+	verifier, challenge := makePKCE()
+	startAuthorize := func() (authReqID, gState string) {
+		authURL := srv.URL + "/oauth/authorize?" + url.Values{
+			"response_type":         {"code"},
+			"client_id":             {clientID},
+			"redirect_uri":          {"https://chatgpt.com/callback"},
+			"state":                 {"st-g"},
+			"code_challenge":        {challenge},
+			"code_challenge_method": {"S256"},
+		}.Encode()
+		res, err := http.Get(authURL)
+		if err != nil || res.StatusCode != 200 {
+			t.Fatalf("authorize GET failed: %v %v", res, err)
+		}
+		b, _ := io.ReadAll(res.Body)
+		_ = res.Body.Close()
+		html := string(b)
+		if !strings.Contains(html, "Login dengan Google") || !strings.Contains(html, "/oauth/google/start?auth_req_id=") {
+			t.Fatalf("missing 1-click Google button in HTML")
+		}
+		m := regexp.MustCompile(`auth_req_id=([0-9a-f]+)`).FindStringSubmatch(html)
+		if m == nil {
+			t.Fatal("missing auth_req_id in Google start link")
+		}
+		authReqID = m[1]
+		gStartRes, err := noRedirect.Get(srv.URL + "/oauth/google/start?auth_req_id=" + authReqID)
+		if err != nil || gStartRes.StatusCode != http.StatusFound {
+			t.Fatalf("google start failed: %v %v", gStartRes, err)
+		}
+		loc, _ := url.Parse(gStartRes.Header.Get("Location"))
+		gState = loc.Query().Get("state")
+		if gState == "" {
+			t.Fatal("missing state in redirect to Google")
+		}
+		return authReqID, gState
+	}
+
+	// 1. Disallowed email must be rejected
+	_, badState := startAuthorize()
+	badCb, err := noRedirect.Get(srv.URL + "/oauth/google/callback?code=g1&state=" + badState)
+	if err != nil || badCb.StatusCode != http.StatusBadRequest {
+		t.Fatalf("disallowed email status=%v err=%v, want 400", badCb, err)
+	}
+	_ = badCb.Body.Close()
+
+	// 2. Allowed email succeeds end-to-end and forwards MCP calls to shared stdio child
+	currentEmail = "owner@primakara.ac.id"
+	_, goodState := startAuthorize()
+	goodCb, err := noRedirect.Get(srv.URL + "/oauth/google/callback?code=g2&state=" + goodState)
+	if err != nil || goodCb.StatusCode != http.StatusFound {
+		t.Fatalf("allowed email callback status=%v err=%v, want 302", goodCb, err)
+	}
+	cbLoc, _ := url.Parse(goodCb.Header.Get("Location"))
+	code := cbLoc.Query().Get("code")
+	if code == "" || cbLoc.Query().Get("state") != "st-g" {
+		t.Fatalf("unexpected callback redirect: %s", cbLoc.String())
+	}
+
+	tokRes, err := http.PostForm(srv.URL+"/oauth/token", url.Values{
+		"grant_type":    {"authorization_code"},
+		"code":          {code},
+		"client_id":     {clientID},
+		"redirect_uri":  {"https://chatgpt.com/callback"},
+		"code_verifier": {verifier},
+	})
+	if err != nil || tokRes.StatusCode != 200 {
+		t.Fatalf("token exchange status=%v err=%v", tokRes, err)
+	}
+	var tokBody map[string]any
+	_ = json.NewDecoder(tokRes.Body).Decode(&tokBody)
+	_ = tokRes.Body.Close()
+	accessTok := tokBody["access_token"].(string)
+
+	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":11,"method":"tools/list"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+accessTok)
+	mcpRes, err := http.DefaultClient.Do(req)
+	if err != nil || mcpRes.StatusCode != 200 {
+		t.Fatalf("google-auth mcp call status=%v err=%v", mcpRes, err)
+	}
+	mcpBytes, _ := io.ReadAll(mcpRes.Body)
+	_ = mcpRes.Body.Close()
+	if !strings.Contains(string(mcpBytes), `"id":11`) || !strings.Contains(string(mcpBytes), `"method":"tools/list"`) {
+		t.Fatalf("expected request forwarded to shared child, got: %s", string(mcpBytes))
+	}
+}

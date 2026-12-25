@@ -47,8 +47,12 @@ type config struct {
 	authRequired  bool
 	oauthStateDir string
 	oauthKey      string
-	lmsURL        string
-	oauthIssuerID int
+	lmsURL               string
+	oauthIssuerID        int
+	googleClientID       string
+	googleClientSecret   string
+	googleAllowedEmails  string
+	googleAllowedDomains string
 }
 
 // configFromEnv is the boundary where environment input is parsed and
@@ -56,18 +60,22 @@ type config struct {
 // including LMS_SHIM_HEALTH which the Python module also reads.
 func configFromEnv() (config, error) {
 	cfg := config{
-		bin:           envOr("LMS_MCP_BIN", defaultBin),
-		host:          envOr("LMS_SHIM_HOST", defaultHost),
-		port:          defaultPort,
-		health:        envOr("LMS_SHIM_HEALTH", defaultHealth),
-		publicURL:     envOr("LMS_PUBLIC_URL", ""),
-		shimToken:     envOr("LMS_SHIM_TOKEN", ""),
-		oauthEnabled:  envBool("LMS_OAUTH_ENABLED", true),
-		authRequired:  envBool("LMS_AUTH_REQUIRED", false),
-		oauthStateDir: envOr("LMS_OAUTH_STATE_DIR", ""),
-		oauthKey:      envOr("LMS_OAUTH_KEY", ""),
-		lmsURL:        envOr("LMS_URL", defaultLMSURL),
-		oauthIssuerID: defaultOAuthIssuerID,
+		bin:                  envOr("LMS_MCP_BIN", defaultBin),
+		host:                 envOr("LMS_SHIM_HOST", defaultHost),
+		port:                 defaultPort,
+		health:               envOr("LMS_SHIM_HEALTH", defaultHealth),
+		publicURL:            envOr("LMS_PUBLIC_URL", ""),
+		shimToken:            envOr("LMS_SHIM_TOKEN", ""),
+		oauthEnabled:         envBool("LMS_OAUTH_ENABLED", true),
+		authRequired:         envBool("LMS_AUTH_REQUIRED", false),
+		oauthStateDir:        envOr("LMS_OAUTH_STATE_DIR", ""),
+		oauthKey:             envOr("LMS_OAUTH_KEY", ""),
+		lmsURL:               envOr("LMS_URL", defaultLMSURL),
+		oauthIssuerID:        defaultOAuthIssuerID,
+		googleClientID:       envOr("GOOGLE_CLIENT_ID", ""),
+		googleClientSecret:   envOr("GOOGLE_CLIENT_SECRET", ""),
+		googleAllowedEmails:  envOr("GOOGLE_ALLOWED_EMAILS", ""),
+		googleAllowedDomains: envOr("GOOGLE_ALLOWED_DOMAINS", ""),
 	}
 	if raw := os.Getenv("LMS_SHIM_PORT"); raw != "" {
 		port, err := strconv.Atoi(raw)
@@ -130,7 +138,13 @@ func newShimWithOAuth(cfg config) (*shim, error) {
 	s := newShim(cfg)
 	if cfg.oauthEnabled {
 		moodle := newMoodleClient(cfg.lmsURL, cfg.oauthIssuerID)
-		o, err := newOAuthServer(cfg.publicURL, cfg.oauthStateDir, cfg.oauthKey, moodle)
+		gcfg := googleConfig{
+			ClientID:       cfg.googleClientID,
+			ClientSecret:   cfg.googleClientSecret,
+			AllowedEmails:  parseAllowlist(cfg.googleAllowedEmails),
+			AllowedDomains: parseAllowlist(cfg.googleAllowedDomains),
+		}
+		o, err := newOAuthServer(cfg.publicURL, cfg.oauthStateDir, cfg.oauthKey, moodle, gcfg)
 		if err != nil {
 			return nil, err
 		}
@@ -221,6 +235,12 @@ func (s *shim) routeOAuth(w http.ResponseWriter, r *http.Request) bool {
 	case "/oauth/authorize":
 		s.oauth.handleAuthorize(w, r)
 		return true
+	case "/oauth/google/start":
+		s.oauth.handleGoogleStart(w, r)
+		return true
+	case "/oauth/google/callback":
+		s.oauth.handleGoogleCallback(w, r)
+		return true
 	case "/oauth/token":
 		s.oauth.handleToken(w, r)
 		return true
@@ -297,7 +317,7 @@ func (s *shim) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *shim) handleOAuthToolCall(ctx context.Context, payload map[string]json.RawMessage, id authIdentity) (any, bool) {
-	if !id.isOAuth || s.oauth == nil {
+	if !id.isOAuth || s.oauth == nil || id.wstoken == "" {
 		return nil, false
 	}
 	rawParams, ok := payload["params"]
@@ -429,7 +449,7 @@ func main() {
 		os.Exit(1)
 	}
 	addr := net.JoinHostPort(cfg.host, strconv.Itoa(cfg.port))
-	fmt.Printf("lms shim http://%s:%d/mcp bin=%s oauth=%v auth_required=%v\n", cfg.host, cfg.port, cfg.bin, cfg.oauthEnabled, cfg.authRequired)
+	fmt.Printf("lms shim http://%s:%d/mcp bin=%s oauth=%v auth_required=%v google=%v\n", cfg.host, cfg.port, cfg.bin, cfg.oauthEnabled, cfg.authRequired, cfg.googleClientID != "" && cfg.googleClientSecret != "")
 	srv := &http.Server{Addr: addr, Handler: s}
 	if err := srv.ListenAndServe(); err != nil {
 		fmt.Fprintln(os.Stderr, "lms-mcp-shim:", err)

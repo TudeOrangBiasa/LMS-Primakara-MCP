@@ -23,14 +23,67 @@ import (
 )
 
 const (
-	oauthScopeDefault  = "lms:read"
-	oauthPendingTTL    = 15 * time.Minute
-	oauthCodeTTL       = 5 * time.Minute
-	oauthAccessTTL     = 30 * 24 * time.Hour
-	oauthRefreshTTL    = 90 * 24 * time.Hour
-	oauthStateFilename = "oauth-state.json"
-	oauthKeyFilename   = "oauth.key"
+	oauthScopeDefault    = "lms:read"
+	oauthPendingTTL      = 15 * time.Minute
+	oauthCodeTTL         = 5 * time.Minute
+	oauthAccessTTL       = 30 * 24 * time.Hour
+	oauthRefreshTTL      = 90 * 24 * time.Hour
+	oauthStateFilename   = "oauth-state.json"
+	oauthKeyFilename     = "oauth.key"
+	defaultGoogleAuthURL = "https://accounts.google.com/o/oauth2/v2/auth"
+	defaultGoogleTokURL  = "https://oauth2.googleapis.com/token"
+	defaultGoogleUserURL = "https://openidconnect.googleapis.com/v1/userinfo"
 )
+
+type googleConfig struct {
+	ClientID       string
+	ClientSecret   string
+	AllowedEmails  map[string]bool
+	AllowedDomains map[string]bool
+	AuthURL        string
+	TokenURL       string
+	UserInfoURL    string
+}
+
+func (g googleConfig) enabled() bool {
+	return g.ClientID != "" && g.ClientSecret != ""
+}
+
+func (g googleConfig) isAllowed(email string) bool {
+	email = strings.ToLower(strings.TrimSpace(email))
+	if email == "" {
+		return false
+	}
+	if len(g.AllowedEmails) == 0 && len(g.AllowedDomains) == 0 {
+		return true
+	}
+	if g.AllowedEmails[email] {
+		return true
+	}
+	if at := strings.LastIndex(email, "@"); at >= 0 {
+		domain := email[at+1:]
+		if g.AllowedDomains[domain] {
+			return true
+		}
+	}
+	return false
+}
+
+func parseAllowlist(csv string) map[string]bool {
+	out := map[string]bool{}
+	for _, part := range strings.Split(csv, ",") {
+		v := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(part), "@")))
+		if v != "" {
+			out[v] = true
+		}
+	}
+	return out
+}
+
+type pendingGoogleState struct {
+	AuthReqID string
+	ExpiresAt time.Time
+}
 
 type oauthClient struct {
 	ClientID     string   `json:"client_id"`
@@ -41,10 +94,12 @@ type oauthClient struct {
 
 type oauthUser struct {
 	UserID       string `json:"user_id"`
-	MoodleUserID int    `json:"moodle_user_id"`
+	AuthKind     string `json:"auth_kind,omitempty"` // "moodle" (default) or "google"
+	MoodleUserID int    `json:"moodle_user_id,omitempty"`
+	Email        string `json:"email,omitempty"`
 	FullName     string `json:"fullname"`
-	Username     string `json:"username"`
-	EncToken     string `json:"enc_token"`
+	Username     string `json:"username,omitempty"`
+	EncToken     string `json:"enc_token,omitempty"`
 	UpdatedAt    int64  `json:"updated_at"`
 }
 
@@ -92,16 +147,19 @@ type oauthServer struct {
 	stateDir  string
 	key       []byte
 	moodle    *moodleClient
+	google    googleConfig
+	httpCli   *http.Client
 	now       func() time.Time
 
-	clients map[string]oauthClient
-	users   map[string]oauthUser
-	tokens  map[string]oauthTokenRecord
-	pending map[string]pendingAuthReq
-	codes   map[string]authCodeRecord
+	clients      map[string]oauthClient
+	users        map[string]oauthUser
+	tokens       map[string]oauthTokenRecord
+	pending      map[string]pendingAuthReq
+	googleStates map[string]pendingGoogleState
+	codes        map[string]authCodeRecord
 }
 
-func newOAuthServer(publicURL, stateDir, envKey string, moodle *moodleClient) (*oauthServer, error) {
+func newOAuthServer(publicURL, stateDir, envKey string, moodle *moodleClient, google googleConfig) (*oauthServer, error) {
 	if stateDir == "" {
 		home, err := os.UserHomeDir()
 		if err != nil {
@@ -116,17 +174,29 @@ func newOAuthServer(publicURL, stateDir, envKey string, moodle *moodleClient) (*
 	if err != nil {
 		return nil, err
 	}
+	if google.AuthURL == "" {
+		google.AuthURL = defaultGoogleAuthURL
+	}
+	if google.TokenURL == "" {
+		google.TokenURL = defaultGoogleTokURL
+	}
+	if google.UserInfoURL == "" {
+		google.UserInfoURL = defaultGoogleUserURL
+	}
 	o := &oauthServer{
-		publicURL: strings.TrimRight(publicURL, "/"),
-		stateDir:  stateDir,
-		key:       key,
-		moodle:    moodle,
-		now:       time.Now,
-		clients:   map[string]oauthClient{},
-		users:     map[string]oauthUser{},
-		tokens:    map[string]oauthTokenRecord{},
-		pending:   map[string]pendingAuthReq{},
-		codes:     map[string]authCodeRecord{},
+		publicURL:    strings.TrimRight(publicURL, "/"),
+		stateDir:     stateDir,
+		key:          key,
+		moodle:       moodle,
+		google:       google,
+		httpCli:      &http.Client{Timeout: 15 * time.Second},
+		now:          time.Now,
+		clients:      map[string]oauthClient{},
+		users:        map[string]oauthUser{},
+		tokens:       map[string]oauthTokenRecord{},
+		pending:      map[string]pendingAuthReq{},
+		googleStates: map[string]pendingGoogleState{},
+		codes:        map[string]authCodeRecord{},
 	}
 	if err := o.loadLocked(); err != nil {
 		return nil, err
@@ -407,6 +477,11 @@ func (o *oauthServer) pruneLocked(now time.Time) {
 			delete(o.pending, k)
 		}
 	}
+	for k, gs := range o.googleStates {
+		if now.After(gs.ExpiresAt) {
+			delete(o.googleStates, k)
+		}
+	}
 	for k, c := range o.codes {
 		if now.After(c.ExpiresAt) {
 			delete(o.codes, k)
@@ -511,12 +586,221 @@ func (o *oauthServer) handleAuthorizeGet(w http.ResponseWriter, r *http.Request)
 		clientLabel = clientID
 	}
 	o.renderLoginPage(w, http.StatusOK, loginPageData{
-		AuthReqID:   reqID,
-		ClientName:  clientLabel,
-		LaunchURL:   o.moodle.buildLaunchURL(passport),
-		LMSURL:      o.moodle.baseURL,
-		ErrorMsg:    "",
+		AuthReqID:     reqID,
+		ClientName:    clientLabel,
+		GoogleEnabled: o.google.enabled(),
+		GoogleURL:     "/oauth/google/start?auth_req_id=" + url.QueryEscape(reqID),
+		LaunchURL:     o.moodle.buildLaunchURL(passport),
+		LMSURL:        o.moodle.baseURL,
+		ErrorMsg:      "",
 	})
+}
+
+func (o *oauthServer) handleGoogleStart(w http.ResponseWriter, r *http.Request) {
+	if !o.google.enabled() {
+		writeOAuthError(w, http.StatusNotImplemented, "server_error", "Google OAuth belum dikonfigurasi")
+		return
+	}
+	reqID := strings.TrimSpace(r.URL.Query().Get("auth_req_id"))
+	o.mu.Lock()
+	o.pruneLocked(o.now())
+	_, ok := o.pending[reqID]
+	o.mu.Unlock()
+	if !ok {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_request", "sesi login tidak ditemukan atau sudah kedaluwarsa")
+		return
+	}
+	gState, err := randomHex(16)
+	if err != nil {
+		writeOAuthError(w, http.StatusInternalServerError, "server_error", "gagal membuat state Google OAuth")
+		return
+	}
+	o.mu.Lock()
+	o.googleStates[gState] = pendingGoogleState{
+		AuthReqID: reqID,
+		ExpiresAt: o.now().Add(oauthPendingTTL),
+	}
+	o.mu.Unlock()
+
+	redirectURI := o.baseURL(r) + "/oauth/google/callback"
+	q := url.Values{}
+	q.Set("client_id", o.google.ClientID)
+	q.Set("redirect_uri", redirectURI)
+	q.Set("response_type", "code")
+	q.Set("scope", "openid email profile")
+	q.Set("state", gState)
+	q.Set("prompt", "select_account")
+	http.Redirect(w, r, o.google.AuthURL+"?"+q.Encode(), http.StatusFound)
+}
+
+func (o *oauthServer) handleGoogleCallback(w http.ResponseWriter, r *http.Request) {
+	if !o.google.enabled() {
+		writeOAuthError(w, http.StatusNotImplemented, "server_error", "Google OAuth belum dikonfigurasi")
+		return
+	}
+	if errParam := r.URL.Query().Get("error"); errParam != "" {
+		writeOAuthError(w, http.StatusBadRequest, "access_denied", "Google login dibatalkan: "+errParam)
+		return
+	}
+	code := r.URL.Query().Get("code")
+	gState := r.URL.Query().Get("state")
+	if code == "" || gState == "" {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_request", "parameter code/state Google tidak lengkap")
+		return
+	}
+
+	o.mu.Lock()
+	o.pruneLocked(o.now())
+	gs, ok := o.googleStates[gState]
+	if ok {
+		delete(o.googleStates, gState)
+	}
+	var p pendingAuthReq
+	var pok bool
+	if ok {
+		p, pok = o.pending[gs.AuthReqID]
+	}
+	cl := o.clients[p.ClientID]
+	o.mu.Unlock()
+	if !ok || !pok {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_request", "sesi Google OAuth tidak ditemukan atau sudah kedaluwarsa")
+		return
+	}
+
+	clientLabel := cl.ClientName
+	if clientLabel == "" {
+		clientLabel = p.ClientID
+	}
+	rerender := func(msg string) {
+		o.renderLoginPage(w, http.StatusBadRequest, loginPageData{
+			AuthReqID:     p.ID,
+			ClientName:    clientLabel,
+			GoogleEnabled: o.google.enabled(),
+			GoogleURL:     "/oauth/google/start?auth_req_id=" + url.QueryEscape(p.ID),
+			LaunchURL:     o.moodle.buildLaunchURL(p.Passport),
+			LMSURL:        o.moodle.baseURL,
+			ErrorMsg:      msg,
+		})
+	}
+
+	// Exchange authorization code with Google token endpoint.
+	form := url.Values{}
+	form.Set("code", code)
+	form.Set("client_id", o.google.ClientID)
+	form.Set("client_secret", o.google.ClientSecret)
+	form.Set("redirect_uri", o.baseURL(r)+"/oauth/google/callback")
+	form.Set("grant_type", "authorization_code")
+
+	tokReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, o.google.TokenURL, strings.NewReader(form.Encode()))
+	if err != nil {
+		rerender("Gagal menyiapkan permintaan ke Google.")
+		return
+	}
+	tokReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	tokResp, err := o.httpCli.Do(tokReq)
+	if err != nil {
+		rerender("Gagal menghubungi server token Google.")
+		return
+	}
+	defer tokResp.Body.Close()
+	if tokResp.StatusCode < 200 || tokResp.StatusCode >= 300 {
+		rerender("Penukaran kode Google gagal (HTTP " + fmt.Sprint(tokResp.StatusCode) + ").")
+		return
+	}
+	var gTok struct {
+		AccessToken string `json:"access_token"`
+	}
+	if err := json.NewDecoder(io.LimitReader(tokResp.Body, 1<<20)).Decode(&gTok); err != nil || gTok.AccessToken == "" {
+		rerender("Respons token Google tidak valid.")
+		return
+	}
+
+	// Fetch verified Google profile.
+	uiReq, err := http.NewRequestWithContext(r.Context(), http.MethodGet, o.google.UserInfoURL, nil)
+	if err != nil {
+		rerender("Gagal menyiapkan permintaan profil Google.")
+		return
+	}
+	uiReq.Header.Set("Authorization", "Bearer "+gTok.AccessToken)
+	uiResp, err := o.httpCli.Do(uiReq)
+	if err != nil {
+		rerender("Gagal mengambil profil Google.")
+		return
+	}
+	defer uiResp.Body.Close()
+	if uiResp.StatusCode < 200 || uiResp.StatusCode >= 300 {
+		rerender("Gagal membaca profil Google (HTTP " + fmt.Sprint(uiResp.StatusCode) + ").")
+		return
+	}
+	var profile struct {
+		Sub           string `json:"sub"`
+		Email         string `json:"email"`
+		EmailVerified bool   `json:"email_verified"`
+		Name          string `json:"name"`
+	}
+	if err := json.NewDecoder(io.LimitReader(uiResp.Body, 1<<20)).Decode(&profile); err != nil || profile.Sub == "" {
+		rerender("Data profil Google tidak valid.")
+		return
+	}
+	if !profile.EmailVerified {
+		rerender("Email Google belum terverifikasi.")
+		return
+	}
+	if !o.google.isAllowed(profile.Email) {
+		rerender("Akun Google " + profile.Email + " tidak ada di allowlist server ini.")
+		return
+	}
+
+	authCode, err := randomHex(24)
+	if err != nil {
+		rerender("Gagal membuat authorization code.")
+		return
+	}
+	userID := "google_" + profile.Sub
+	fullName := profile.Name
+	if fullName == "" {
+		fullName = profile.Email
+	}
+
+	o.mu.Lock()
+	delete(o.pending, p.ID)
+	o.users[userID] = oauthUser{
+		UserID:    userID,
+		AuthKind:  "google",
+		Email:     profile.Email,
+		FullName:  fullName,
+		Username:  profile.Email,
+		UpdatedAt: o.now().Unix(),
+	}
+	o.codes[authCode] = authCodeRecord{
+		Code:                authCode,
+		ClientID:            p.ClientID,
+		RedirectURI:         p.RedirectURI,
+		CodeChallenge:       p.CodeChallenge,
+		CodeChallengeMethod: p.CodeChallengeMethod,
+		Scope:               p.Scope,
+		UserID:              userID,
+		ExpiresAt:           o.now().Add(oauthCodeTTL),
+	}
+	saveErr := o.saveLocked()
+	o.mu.Unlock()
+	if saveErr != nil {
+		rerender("Gagal menyimpan sesi user.")
+		return
+	}
+
+	redir, err := url.Parse(p.RedirectURI)
+	if err != nil {
+		writeOAuthError(w, http.StatusInternalServerError, "server_error", "invalid stored redirect_uri")
+		return
+	}
+	q := redir.Query()
+	q.Set("code", authCode)
+	if p.State != "" {
+		q.Set("state", p.State)
+	}
+	redir.RawQuery = q.Encode()
+	http.Redirect(w, r, redir.String(), http.StatusFound)
 }
 
 func (o *oauthServer) handleAuthorizePost(w http.ResponseWriter, r *http.Request) {
@@ -543,11 +827,13 @@ func (o *oauthServer) handleAuthorizePost(w http.ResponseWriter, r *http.Request
 	}
 	rerender := func(msg string) {
 		o.renderLoginPage(w, http.StatusBadRequest, loginPageData{
-			AuthReqID:  reqID,
-			ClientName: clientLabel,
-			LaunchURL:  o.moodle.buildLaunchURL(p.Passport),
-			LMSURL:     o.moodle.baseURL,
-			ErrorMsg:   msg,
+			AuthReqID:     reqID,
+			ClientName:    clientLabel,
+			GoogleEnabled: o.google.enabled(),
+			GoogleURL:     "/oauth/google/start?auth_req_id=" + url.QueryEscape(reqID),
+			LaunchURL:     o.moodle.buildLaunchURL(p.Passport),
+			LMSURL:        o.moodle.baseURL,
+			ErrorMsg:      msg,
 		})
 	}
 
@@ -583,6 +869,7 @@ func (o *oauthServer) handleAuthorizePost(w http.ResponseWriter, r *http.Request
 	delete(o.pending, reqID)
 	o.users[userID] = oauthUser{
 		UserID:       userID,
+		AuthKind:     "moodle",
 		MoodleUserID: siteInfo.UserID,
 		FullName:     siteInfo.FullName,
 		Username:     siteInfo.Username,
@@ -786,6 +1073,9 @@ func (o *oauthServer) resolveAccessToken(bearer string) (oauthUser, string, bool
 	if !uok {
 		return oauthUser{}, "", false
 	}
+	if u.AuthKind == "google" || u.EncToken == "" {
+		return u, "", true
+	}
 	wstoken, err := o.decrypt(u.EncToken)
 	if err != nil {
 		return oauthUser{}, "", false
@@ -794,11 +1084,13 @@ func (o *oauthServer) resolveAccessToken(bearer string) (oauthUser, string, bool
 }
 
 type loginPageData struct {
-	AuthReqID  string
-	ClientName string
-	LaunchURL  string
-	LMSURL     string
-	ErrorMsg   string
+	AuthReqID     string
+	ClientName    string
+	GoogleEnabled bool
+	GoogleURL     string
+	LaunchURL     string
+	LMSURL        string
+	ErrorMsg      string
 }
 
 var loginPageTmpl = template.Must(template.New("login").Parse(`<!DOCTYPE html>
@@ -815,7 +1107,7 @@ var loginPageTmpl = template.Must(template.New("login").Parse(`<!DOCTYPE html>
   .sub { font-size: 0.9rem; color: #94a3b8; margin: 0 0 20px; }
   .step { background: #0f172a; border: 1px solid #334155; border-radius: 10px; padding: 14px; margin-bottom: 14px; }
   .step-title { font-size: 0.85rem; font-weight: 600; color: #cbd5e1; margin-bottom: 8px; }
-  .btn { display: block; width: 100%; box-sizing: border-box; text-align: center; padding: 11px 14px; border-radius: 8px; font-weight: 600; font-size: 0.95rem; text-decoration: none; border: 0; cursor: pointer; }
+  .btn { display: block; width: 100%; box-sizing: border-box; text-align: center; padding: 12px 14px; border-radius: 8px; font-weight: 600; font-size: 0.95rem; text-decoration: none; border: 0; cursor: pointer; }
   .btn-google { background: #f8fafc; color: #0f172a; }
   .btn-google:hover { background: #e2e8f0; }
   .btn-submit { background: #2563eb; color: #fff; margin-top: 10px; }
@@ -823,6 +1115,8 @@ var loginPageTmpl = template.Must(template.New("login").Parse(`<!DOCTYPE html>
   input[type="text"] { width: 100%; box-sizing: border-box; padding: 10px 12px; border-radius: 8px; border: 1px solid #475569; background: #1e293b; color: #f8fafc; font-size: 0.9rem; }
   .hint { font-size: 0.8rem; color: #94a3b8; margin: 8px 0 0; line-height: 1.45; }
   .err { background: #450a0a; border: 1px solid #991b1b; color: #fecaca; padding: 10px 12px; border-radius: 8px; font-size: 0.85rem; margin-bottom: 14px; }
+  details { margin-top: 10px; }
+  summary { cursor: pointer; color: #94a3b8; font-size: 0.85rem; padding: 4px 0; }
   code { background: #334155; padding: 1px 5px; border-radius: 4px; font-size: 0.82rem; }
 </style>
 </head>
@@ -831,6 +1125,27 @@ var loginPageTmpl = template.Must(template.New("login").Parse(`<!DOCTYPE html>
     <h1>Hubungkan LMS Primakara</h1>
     <p class="sub">Aplikasi: <strong>{{.ClientName}}</strong></p>
     {{if .ErrorMsg}}<div class="err">{{.ErrorMsg}}</div>{{end}}
+    {{if .GoogleEnabled}}
+    <div class="step">
+      <div class="step-title">Login 1-Klik</div>
+      <a class="btn btn-google" href="{{.GoogleURL}}">Login dengan Google</a>
+      <p class="hint">Otomatis kembali ke {{.ClientName}} tanpa copy-paste token.</p>
+    </div>
+    <details>
+      <summary>Alternatif: login per-akun via token Moodle</summary>
+      <div class="step" style="margin-top:8px">
+        <div class="step-title">Langkah 1: Login Google via SSO Primakara</div>
+        <a class="btn btn-google" href="{{.LaunchURL}}" target="_blank" rel="noopener">Buka SSO Primakara</a>
+        <p class="hint">Setelah halaman <strong>Confirmed</strong> di {{.LMSURL}}, salin link <code>moodlemobile://token=...</code>.</p>
+      </div>
+      <form class="step" method="post" action="/oauth/authorize">
+        <div class="step-title">Langkah 2: Tempel link token</div>
+        <input type="hidden" name="auth_req_id" value="{{.AuthReqID}}">
+        <input type="text" name="launch_token" placeholder="moodlemobile://token=..." autocomplete="off" required>
+        <button class="btn btn-submit" type="submit">Hubungkan Akun LMS</button>
+      </form>
+    </details>
+    {{else}}
     <div class="step">
       <div class="step-title">Langkah 1: Login Google via SSO Primakara</div>
       <a class="btn btn-google" href="{{.LaunchURL}}" target="_blank" rel="noopener">Login dengan Google (SSO Primakara)</a>
@@ -843,6 +1158,7 @@ var loginPageTmpl = template.Must(template.New("login").Parse(`<!DOCTYPE html>
       <button class="btn btn-submit" type="submit">Hubungkan Akun LMS</button>
       <p class="hint">Password Google tidak pernah lewat server ini. Token disimpan terenkripsi (AES-256-GCM) dan hanya dipakai untuk membaca data LMS kamu.</p>
     </form>
+    {{end}}
   </main>
 </body>
 </html>`))
