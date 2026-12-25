@@ -10,7 +10,10 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -19,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 const (
@@ -33,10 +37,18 @@ const (
 const initResult = `{"capabilities":{"tools":{}},"protocolVersion":"2024-11-05","serverInfo":{"name":"lms-primakara","version":"1.0.0"}}`
 
 type config struct {
-	bin    string
-	host   string
-	port   int
-	health string
+	bin           string
+	host          string
+	port          int
+	health        string
+	publicURL     string
+	shimToken     string
+	oauthEnabled  bool
+	authRequired  bool
+	oauthStateDir string
+	oauthKey      string
+	lmsURL        string
+	oauthIssuerID int
 }
 
 // configFromEnv is the boundary where environment input is parsed and
@@ -44,10 +56,18 @@ type config struct {
 // including LMS_SHIM_HEALTH which the Python module also reads.
 func configFromEnv() (config, error) {
 	cfg := config{
-		bin:    envOr("LMS_MCP_BIN", defaultBin),
-		host:   envOr("LMS_SHIM_HOST", defaultHost),
-		port:   defaultPort,
-		health: envOr("LMS_SHIM_HEALTH", defaultHealth),
+		bin:           envOr("LMS_MCP_BIN", defaultBin),
+		host:          envOr("LMS_SHIM_HOST", defaultHost),
+		port:          defaultPort,
+		health:        envOr("LMS_SHIM_HEALTH", defaultHealth),
+		publicURL:     envOr("LMS_PUBLIC_URL", ""),
+		shimToken:     envOr("LMS_SHIM_TOKEN", ""),
+		oauthEnabled:  envBool("LMS_OAUTH_ENABLED", true),
+		authRequired:  envBool("LMS_AUTH_REQUIRED", false),
+		oauthStateDir: envOr("LMS_OAUTH_STATE_DIR", ""),
+		oauthKey:      envOr("LMS_OAUTH_KEY", ""),
+		lmsURL:        envOr("LMS_URL", defaultLMSURL),
+		oauthIssuerID: defaultOAuthIssuerID,
 	}
 	if raw := os.Getenv("LMS_SHIM_PORT"); raw != "" {
 		port, err := strconv.Atoi(raw)
@@ -56,7 +76,26 @@ func configFromEnv() (config, error) {
 		}
 		cfg.port = port
 	}
+	if raw := os.Getenv("LMS_OAUTH_ISSUER_ID"); raw != "" {
+		id, err := strconv.Atoi(raw)
+		if err != nil || id <= 0 {
+			return config{}, fmt.Errorf("LMS_OAUTH_ISSUER_ID %q: must be positive integer", raw)
+		}
+		cfg.oauthIssuerID = id
+	}
 	return cfg, nil
+}
+
+func envBool(key string, fallback bool) bool {
+	v := strings.ToLower(strings.TrimSpace(os.Getenv(key)))
+	switch v {
+	case "1", "true", "yes", "on":
+		return true
+	case "0", "false", "no", "off":
+		return false
+	default:
+		return fallback
+	}
 }
 
 func envOr(key, fallback string) string {
@@ -67,16 +106,37 @@ func envOr(key, fallback string) string {
 }
 
 // shim is the HTTP handler. It owns the shared session manager, mirroring
-// the Python module-level _shared session.
+// the Python module-level _shared session, plus optional OAuth 2.1 auth.
 type shim struct {
-	mgr    *sessionManager
-	health string
+	mgr          *sessionManager
+	health       string
+	shimToken    string
+	authRequired bool
+	oauth        *oauthServer
 
 	closeOnce sync.Once
 }
 
 func newShim(cfg config) *shim {
-	return &shim{mgr: newSessionManager(cfg.bin), health: cfg.health}
+	return &shim{
+		mgr:          newSessionManager(cfg.bin),
+		health:       cfg.health,
+		shimToken:    cfg.shimToken,
+		authRequired: cfg.authRequired,
+	}
+}
+
+func newShimWithOAuth(cfg config) (*shim, error) {
+	s := newShim(cfg)
+	if cfg.oauthEnabled {
+		moodle := newMoodleClient(cfg.lmsURL, cfg.oauthIssuerID)
+		o, err := newOAuthServer(cfg.publicURL, cfg.oauthStateDir, cfg.oauthKey, moodle)
+		if err != nil {
+			return nil, err
+		}
+		s.oauth = o
+	}
+	return s, nil
 }
 
 func (s *shim) close() {
@@ -122,9 +182,93 @@ func errorBody(id json.RawMessage, code int, message string) map[string]any {
 	}
 }
 
+func extractBearerToken(r *http.Request) (string, bool) {
+	raw := strings.TrimSpace(r.Header.Get("Authorization"))
+	if raw == "" {
+		return "", false
+	}
+	parts := strings.SplitN(raw, " ", 2)
+	if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") {
+		return "", true
+	}
+	return strings.TrimSpace(parts[1]), true
+}
+
+func (s *shim) writeUnauthorized(w http.ResponseWriter, r *http.Request) {
+	if s.oauth != nil {
+		meta := s.oauth.baseURL(r) + "/.well-known/oauth-protected-resource"
+		w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer realm="lms-primakara", resource_metadata="%s"`, meta))
+	} else {
+		w.Header().Set("WWW-Authenticate", `Bearer realm="lms-primakara"`)
+	}
+	s.writeJSON(w, http.StatusUnauthorized, errorBody(nil, -32001, "unauthorized"))
+}
+
+func (s *shim) routeOAuth(w http.ResponseWriter, r *http.Request) bool {
+	if s.oauth == nil {
+		return false
+	}
+	switch r.URL.Path {
+	case "/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp":
+		s.oauth.handleProtectedResourceMetadata(w, r)
+		return true
+	case "/.well-known/oauth-authorization-server":
+		s.oauth.handleAuthServerMetadata(w, r)
+		return true
+	case "/oauth/register":
+		s.oauth.handleRegister(w, r)
+		return true
+	case "/oauth/authorize":
+		s.oauth.handleAuthorize(w, r)
+		return true
+	case "/oauth/token":
+		s.oauth.handleToken(w, r)
+		return true
+	case "/oauth/revoke":
+		s.oauth.handleRevoke(w, r)
+		return true
+	default:
+		return false
+	}
+}
+
+type authIdentity struct {
+	isOAuth bool
+	user    oauthUser
+	wstoken string
+}
+
+func (s *shim) authenticate(w http.ResponseWriter, r *http.Request) (authIdentity, bool) {
+	bearer, hasAuthHeader := extractBearerToken(r)
+	if !hasAuthHeader {
+		if s.authRequired {
+			s.writeUnauthorized(w, r)
+			return authIdentity{}, false
+		}
+		return authIdentity{}, true
+	}
+	if bearer == "" {
+		s.writeUnauthorized(w, r)
+		return authIdentity{}, false
+	}
+	if s.shimToken != "" && subtle.ConstantTimeCompare([]byte(bearer), []byte(s.shimToken)) == 1 {
+		return authIdentity{}, true
+	}
+	if s.oauth != nil {
+		if u, wstok, ok := s.oauth.resolveAccessToken(bearer); ok {
+			return authIdentity{isOAuth: true, user: u, wstoken: wstok}, true
+		}
+	}
+	s.writeUnauthorized(w, r)
+	return authIdentity{}, false
+}
+
 func (s *shim) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// r.URL.Path already excludes the query string, matching Python's
 	// urllib.parse.urlparse(self.path).path.
+	if s.routeOAuth(w, r) {
+		return
+	}
 	switch r.Method {
 	case http.MethodGet:
 		if r.URL.Path == s.health {
@@ -133,8 +277,15 @@ func (s *shim) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		s.writeJSON(w, http.StatusMethodNotAllowed, errorBody(nil, -32000, "GET not supported by shim"))
 	case http.MethodPost:
-		s.handlePost(w, r)
+		id, ok := s.authenticate(w, r)
+		if !ok {
+			return
+		}
+		s.handlePost(w, r, id)
 	case http.MethodDelete:
+		if _, ok := s.authenticate(w, r); !ok {
+			return
+		}
 		// Shared session is never torn down per client.
 		s.writeEmpty(w, http.StatusOK)
 	default:
@@ -145,7 +296,50 @@ func (s *shim) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *shim) handlePost(w http.ResponseWriter, r *http.Request) {
+func (s *shim) handleOAuthToolCall(ctx context.Context, payload map[string]json.RawMessage, id authIdentity) (any, bool) {
+	if !id.isOAuth || s.oauth == nil {
+		return nil, false
+	}
+	rawParams, ok := payload["params"]
+	if !ok {
+		return nil, false
+	}
+	var params struct {
+		Name      string         `json:"name"`
+		Arguments map[string]any `json:"arguments"`
+	}
+	if err := json.Unmarshal(rawParams, &params); err != nil {
+		return nil, false
+	}
+	if params.Name != "lms_tugas" {
+		return nil, false
+	}
+	filterCourse := ""
+	if v, ok := params.Arguments["matkul"].(string); ok {
+		filterCourse = v
+	} else if v, ok := params.Arguments["course"].(string); ok {
+		filterCourse = v
+	}
+	events, err := s.oauth.moodle.getPendingAssignments(ctx, id.wstoken, time.Now())
+	if err != nil {
+		var tokErr *MoodleTokenError
+		msg := "Gagal mengambil tugas dari LMS Primakara: " + err.Error()
+		if errors.As(err, &tokErr) {
+			msg = "Token LMS Primakara kamu sudah tidak berlaku. Silakan reconnect / login ulang lewat OAuth."
+		}
+		return map[string]any{
+			"content": []map[string]string{{"type": "text", "text": msg}},
+			"isError": true,
+		}, true
+	}
+	info := moodleSiteInfo{UserID: id.user.MoodleUserID, FullName: id.user.FullName, Username: id.user.Username}
+	text := formatAssignmentsText(info, events, filterCourse)
+	return map[string]any{
+		"content": []map[string]string{{"type": "text", "text": text}},
+	}, true
+}
+
+func (s *shim) handlePost(w http.ResponseWriter, r *http.Request, auth authIdentity) {
 	raw, _ := io.ReadAll(r.Body)
 	var payload map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &payload); err != nil || payload == nil {
@@ -194,6 +388,16 @@ func (s *shim) handlePost(w http.ResponseWriter, r *http.Request) {
 		s.writeEmpty(w, http.StatusAccepted)
 		return
 	}
+	if methodIsStr && method == "tools/call" && hasID {
+		if result, handled := s.handleOAuthToolCall(r.Context(), payload, auth); handled {
+			s.writeJSON(w, http.StatusOK, map[string]any{
+				"jsonrpc": "2.0",
+				"id":      clientID,
+				"result":  result,
+			})
+			return
+		}
+	}
 
 	sess, err := s.mgr.get()
 	if err != nil {
@@ -219,9 +423,13 @@ func main() {
 		fmt.Fprintln(os.Stderr, "lms-mcp-shim:", err)
 		os.Exit(1)
 	}
-	s := newShim(cfg)
+	s, err := newShimWithOAuth(cfg)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "lms-mcp-shim:", err)
+		os.Exit(1)
+	}
 	addr := net.JoinHostPort(cfg.host, strconv.Itoa(cfg.port))
-	fmt.Printf("lms shim http://%s:%d/mcp bin=%s\n", cfg.host, cfg.port, cfg.bin)
+	fmt.Printf("lms shim http://%s:%d/mcp bin=%s oauth=%v auth_required=%v\n", cfg.host, cfg.port, cfg.bin, cfg.oauthEnabled, cfg.authRequired)
 	srv := &http.Server{Addr: addr, Handler: s}
 	if err := srv.ListenAndServe(); err != nil {
 		fmt.Fprintln(os.Stderr, "lms-mcp-shim:", err)
