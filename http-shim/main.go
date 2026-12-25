@@ -53,6 +53,8 @@ type config struct {
 	googleClientSecret   string
 	googleAllowedEmails  string
 	googleAllowedDomains string
+	quickLogin           bool
+	quickPIN             string
 }
 
 // configFromEnv is the boundary where environment input is parsed and
@@ -76,6 +78,8 @@ func configFromEnv() (config, error) {
 		googleClientSecret:   envOr("GOOGLE_CLIENT_SECRET", ""),
 		googleAllowedEmails:  envOr("GOOGLE_ALLOWED_EMAILS", ""),
 		googleAllowedDomains: envOr("GOOGLE_ALLOWED_DOMAINS", ""),
+		quickLogin:           envBool("LMS_QUICK_LOGIN", false),
+		quickPIN:             envOr("LMS_QUICK_PIN", ""),
 	}
 	if raw := os.Getenv("LMS_SHIM_PORT"); raw != "" {
 		port, err := strconv.Atoi(raw)
@@ -148,6 +152,8 @@ func newShimWithOAuth(cfg config) (*shim, error) {
 		if err != nil {
 			return nil, err
 		}
+		o.quickLogin = cfg.quickLogin
+		o.quickPIN = cfg.quickPIN
 		s.oauth = o
 	}
 	return s, nil
@@ -234,6 +240,9 @@ func (s *shim) routeOAuth(w http.ResponseWriter, r *http.Request) bool {
 		return true
 	case "/oauth/authorize":
 		s.oauth.handleAuthorize(w, r)
+		return true
+	case "/oauth/quick":
+		s.oauth.handleQuickLogin(w, r)
 		return true
 	case "/oauth/google/start":
 		s.oauth.handleGoogleStart(w, r)
@@ -449,7 +458,7 @@ func main() {
 		os.Exit(1)
 	}
 	addr := net.JoinHostPort(cfg.host, strconv.Itoa(cfg.port))
-	fmt.Printf("lms shim http://%s:%d/mcp bin=%s oauth=%v auth_required=%v google=%v\n", cfg.host, cfg.port, cfg.bin, cfg.oauthEnabled, cfg.authRequired, cfg.googleClientID != "" && cfg.googleClientSecret != "")
+	fmt.Printf("lms shim http://%s:%d/mcp bin=%s oauth=%v auth_required=%v google=%v quick=%v\n", cfg.host, cfg.port, cfg.bin, cfg.oauthEnabled, cfg.authRequired, cfg.googleClientID != "" && cfg.googleClientSecret != "", cfg.quickLogin)
 	srv := &http.Server{Addr: addr, Handler: s}
 	if err := srv.ListenAndServe(); err != nil {
 		fmt.Fprintln(os.Stderr, "lms-mcp-shim:", err)

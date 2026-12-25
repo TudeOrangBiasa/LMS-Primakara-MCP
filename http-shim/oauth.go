@@ -146,10 +146,12 @@ type oauthServer struct {
 	publicURL string
 	stateDir  string
 	key       []byte
-	moodle    *moodleClient
-	google    googleConfig
-	httpCli   *http.Client
-	now       func() time.Time
+	moodle       *moodleClient
+	google       googleConfig
+	quickLogin   bool
+	quickPIN     string
+	httpCli      *http.Client
+	now          func() time.Time
 
 	clients      map[string]oauthClient
 	users        map[string]oauthUser
@@ -588,12 +590,105 @@ func (o *oauthServer) handleAuthorizeGet(w http.ResponseWriter, r *http.Request)
 	o.renderLoginPage(w, http.StatusOK, loginPageData{
 		AuthReqID:     reqID,
 		ClientName:    clientLabel,
+		QuickEnabled:  o.quickLogin,
+		QuickNeedsPIN: o.quickPIN != "",
 		GoogleEnabled: o.google.enabled(),
 		GoogleURL:     "/oauth/google/start?auth_req_id=" + url.QueryEscape(reqID),
 		LaunchURL:     o.moodle.buildLaunchURL(passport),
 		LMSURL:        o.moodle.baseURL,
 		ErrorMsg:      "",
 	})
+}
+
+func (o *oauthServer) handleQuickLogin(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeOAuthError(w, http.StatusMethodNotAllowed, "invalid_request", "use POST")
+		return
+	}
+	if !o.quickLogin {
+		writeOAuthError(w, http.StatusNotFound, "invalid_request", "quick login tidak aktif")
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_request", "form tidak valid")
+		return
+	}
+	reqID := strings.TrimSpace(r.FormValue("auth_req_id"))
+	pin := strings.TrimSpace(r.FormValue("pin"))
+
+	o.mu.Lock()
+	o.pruneLocked(o.now())
+	p, ok := o.pending[reqID]
+	cl := o.clients[p.ClientID]
+	o.mu.Unlock()
+	if !ok {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_request", "sesi login tidak ditemukan atau sudah kedaluwarsa, ulangi dari MCP client")
+		return
+	}
+
+	clientLabel := cl.ClientName
+	if clientLabel == "" {
+		clientLabel = p.ClientID
+	}
+	if o.quickPIN != "" && subtle.ConstantTimeCompare([]byte(pin), []byte(o.quickPIN)) != 1 {
+		o.renderLoginPage(w, http.StatusBadRequest, loginPageData{
+			AuthReqID:     reqID,
+			ClientName:    clientLabel,
+			QuickEnabled:  o.quickLogin,
+			QuickNeedsPIN: true,
+			GoogleEnabled: o.google.enabled(),
+			GoogleURL:     "/oauth/google/start?auth_req_id=" + url.QueryEscape(reqID),
+			LaunchURL:     o.moodle.buildLaunchURL(p.Passport),
+			LMSURL:        o.moodle.baseURL,
+			ErrorMsg:      "PIN salah.",
+		})
+		return
+	}
+
+	code, err := randomHex(24)
+	if err != nil {
+		writeOAuthError(w, http.StatusInternalServerError, "server_error", "gagal membuat authorization code")
+		return
+	}
+	userID := "quick_owner"
+	o.mu.Lock()
+	delete(o.pending, reqID)
+	o.users[userID] = oauthUser{
+		UserID:    userID,
+		AuthKind:  "quick",
+		FullName:  "Owner (Quick Login)",
+		Username:  "owner",
+		UpdatedAt: o.now().Unix(),
+	}
+	o.codes[code] = authCodeRecord{
+		Code:                code,
+		ClientID:            p.ClientID,
+		RedirectURI:         p.RedirectURI,
+		CodeChallenge:       p.CodeChallenge,
+		CodeChallengeMethod: p.CodeChallengeMethod,
+		Scope:               p.Scope,
+		UserID:              userID,
+		ExpiresAt:           o.now().Add(oauthCodeTTL),
+	}
+	saveErr := o.saveLocked()
+	o.mu.Unlock()
+	if saveErr != nil {
+		writeOAuthError(w, http.StatusInternalServerError, "server_error", "gagal menyimpan sesi user")
+		return
+	}
+
+	redir, err := url.Parse(p.RedirectURI)
+	if err != nil {
+		writeOAuthError(w, http.StatusInternalServerError, "server_error", "invalid stored redirect_uri")
+		return
+	}
+	q := redir.Query()
+	q.Set("code", code)
+	if p.State != "" {
+		q.Set("state", p.State)
+	}
+	redir.RawQuery = q.Encode()
+	http.Redirect(w, r, redir.String(), http.StatusFound)
 }
 
 func (o *oauthServer) handleGoogleStart(w http.ResponseWriter, r *http.Request) {
@@ -1073,7 +1168,7 @@ func (o *oauthServer) resolveAccessToken(bearer string) (oauthUser, string, bool
 	if !uok {
 		return oauthUser{}, "", false
 	}
-	if u.AuthKind == "google" || u.EncToken == "" {
+	if u.AuthKind == "google" || u.AuthKind == "quick" || u.EncToken == "" {
 		return u, "", true
 	}
 	wstoken, err := o.decrypt(u.EncToken)
@@ -1086,6 +1181,8 @@ func (o *oauthServer) resolveAccessToken(bearer string) (oauthUser, string, bool
 type loginPageData struct {
 	AuthReqID     string
 	ClientName    string
+	QuickEnabled  bool
+	QuickNeedsPIN bool
 	GoogleEnabled bool
 	GoogleURL     string
 	LaunchURL     string
@@ -1125,12 +1222,25 @@ var loginPageTmpl = template.Must(template.New("login").Parse(`<!DOCTYPE html>
     <h1>Hubungkan LMS Primakara</h1>
     <p class="sub">Aplikasi: <strong>{{.ClientName}}</strong></p>
     {{if .ErrorMsg}}<div class="err">{{.ErrorMsg}}</div>{{end}}
+    {{if .QuickEnabled}}
+    <form class="step" method="post" action="/oauth/quick">
+      <div class="step-title">Hubungkan sekarang (1-klik)</div>
+      <input type="hidden" name="auth_req_id" value="{{.AuthReqID}}">
+      {{if .QuickNeedsPIN}}
+      <input type="password" name="pin" placeholder="Masukkan PIN" autocomplete="off" required style="width:100%;box-sizing:border-box;padding:10px 12px;border-radius:8px;border:1px solid #475569;background:#1e293b;color:#f8fafc;font-size:0.9rem;margin-bottom:10px;">
+      {{end}}
+      <button class="btn btn-submit" type="submit" style="margin-top:0">Izinkan Akses</button>
+      <p class="hint">Langsung terhubung ke {{.ClientName}} tanpa copy-paste token.</p>
+    </form>
+    {{end}}
     {{if .GoogleEnabled}}
     <div class="step">
-      <div class="step-title">Login 1-Klik</div>
+      <div class="step-title">Login 1-Klik Google</div>
       <a class="btn btn-google" href="{{.GoogleURL}}">Login dengan Google</a>
       <p class="hint">Otomatis kembali ke {{.ClientName}} tanpa copy-paste token.</p>
     </div>
+    {{end}}
+    {{if or .QuickEnabled .GoogleEnabled}}
     <details>
       <summary>Alternatif: login per-akun via token Moodle</summary>
       <div class="step" style="margin-top:8px">

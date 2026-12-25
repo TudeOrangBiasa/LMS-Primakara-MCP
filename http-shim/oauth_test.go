@@ -417,3 +417,100 @@ func TestGoogleOAuthOneClickFlow(t *testing.T) {
 		t.Fatalf("expected request forwarded to shared child, got: %s", string(mcpBytes))
 	}
 }
+
+func TestQuickLoginOneClickFlow(t *testing.T) {
+	dir := t.TempDir()
+	fake := filepath.Join(dir, "fake-lms-mcp")
+	if err := os.WriteFile(fake, []byte(fakeChild), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	s, err := newShimWithOAuth(config{
+		bin:           fake,
+		host:          "127.0.0.1",
+		health:        "/healthz",
+		publicURL:     "https://lms-mcp.example",
+		oauthEnabled:  true,
+		authRequired:  true,
+		oauthStateDir: t.TempDir(),
+		quickLogin:    true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.close()
+	srv := httptest.NewServer(s)
+	defer srv.Close()
+
+	regRes, err := http.Post(srv.URL+"/oauth/register", "application/json", strings.NewReader(`{"client_name":"BB","redirect_uris":["https://tudebaliirl.getbb.app/cb"]}`))
+	if err != nil || regRes.StatusCode != http.StatusCreated {
+		t.Fatalf("register failed: %v %v", regRes, err)
+	}
+	var reg map[string]any
+	_ = json.NewDecoder(regRes.Body).Decode(&reg)
+	_ = regRes.Body.Close()
+	clientID := reg["client_id"].(string)
+
+	verifier, challenge := makePKCE()
+	authURL := srv.URL + "/oauth/authorize?" + url.Values{
+		"response_type":         {"code"},
+		"client_id":             {clientID},
+		"redirect_uri":          {"https://tudebaliirl.getbb.app/cb"},
+		"state":                 {"st-q"},
+		"code_challenge":        {challenge},
+		"code_challenge_method": {"S256"},
+	}.Encode()
+	pageRes, err := http.Get(authURL)
+	if err != nil || pageRes.StatusCode != 200 {
+		t.Fatalf("authorize GET failed: %v %v", pageRes, err)
+	}
+	b, _ := io.ReadAll(pageRes.Body)
+	_ = pageRes.Body.Close()
+	html := string(b)
+	if !strings.Contains(html, "Izinkan Akses") || !strings.Contains(html, `action="/oauth/quick"`) {
+		t.Fatalf("missing quick login button in HTML")
+	}
+	m := regexp.MustCompile(`name="auth_req_id" value="([0-9a-f]+)"`).FindStringSubmatch(html)
+	if m == nil {
+		t.Fatal("missing auth_req_id")
+	}
+
+	noRedirect := &http.Client{CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
+	postRes, err := noRedirect.PostForm(srv.URL+"/oauth/quick", url.Values{"auth_req_id": {m[1]}})
+	if err != nil || postRes.StatusCode != http.StatusFound {
+		t.Fatalf("quick POST status=%v err=%v", postRes, err)
+	}
+	loc, _ := url.Parse(postRes.Header.Get("Location"))
+	code := loc.Query().Get("code")
+	if code == "" || loc.Query().Get("state") != "st-q" {
+		t.Fatalf("unexpected redirect: %s", loc.String())
+	}
+
+	tokRes, err := http.PostForm(srv.URL+"/oauth/token", url.Values{
+		"grant_type":    {"authorization_code"},
+		"code":          {code},
+		"client_id":     {clientID},
+		"redirect_uri":  {"https://tudebaliirl.getbb.app/cb"},
+		"code_verifier": {verifier},
+	})
+	if err != nil || tokRes.StatusCode != 200 {
+		t.Fatalf("token exchange failed: %v %v", tokRes, err)
+	}
+	var tokBody map[string]any
+	_ = json.NewDecoder(tokRes.Body).Decode(&tokBody)
+	_ = tokRes.Body.Close()
+
+	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":21,"method":"tools/list"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+tokBody["access_token"].(string))
+	mcpRes, err := http.DefaultClient.Do(req)
+	if err != nil || mcpRes.StatusCode != 200 {
+		t.Fatalf("quick-auth mcp call status=%v err=%v", mcpRes, err)
+	}
+	mcpBytes, _ := io.ReadAll(mcpRes.Body)
+	_ = mcpRes.Body.Close()
+	if !strings.Contains(string(mcpBytes), `"id":21`) {
+		t.Fatalf("expected forwarded MCP reply, got: %s", string(mcpBytes))
+	}
+}
